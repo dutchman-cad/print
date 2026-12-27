@@ -1834,11 +1834,7 @@ impl Backend for Safety {
                     "Prepared job changed. Prepare and review the job again.".into(),
                 ));
             }
-            if self
-                .stops
-                .try_lock()
-                .is_ok_and(|stops| stops.contains_key(id))
-            {
+            if self.stops.lock().await.contains_key(id) {
                 return Err(Error::Refused(
                     "Start was cancelled. Prepare a new job.".into(),
                 ));
@@ -1924,12 +1920,7 @@ impl Backend for Safety {
                 self.queue_history(HistoryTask::Started(id.into(), time));
             }
 
-            if self
-                .stops
-                .try_lock()
-                .is_ok_and(|stops| stops.contains_key(id))
-                || self.barrier(&job.printer) != epoch
-            {
+            if self.stops.lock().await.contains_key(id) || self.barrier(&job.printer) != epoch {
                 // Backends reconcile uncertain starts and verify the live job before cancelling.
                 if let Ok(job) = self.inner.job(id).await {
                     if job.state == JobState::Cancelled {
@@ -2154,10 +2145,7 @@ impl Backend for Safety {
             self.spool_notes(&mut job);
             self.review_cost(&mut job);
             if matches!(job.state, JobState::Printing | JobState::Paused)
-                && self
-                    .stops
-                    .try_lock()
-                    .is_ok_and(|stops| stops.contains_key(id))
+                && self.stops.lock().await.contains_key(id)
             {
                 let job = self.inner.cancel(id).await?;
                 self.record_job_best_effort(&job);
