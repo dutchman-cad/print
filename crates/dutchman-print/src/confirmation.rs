@@ -14,6 +14,8 @@ pub struct Intent {
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Observation {
+    #[serde(default)]
+    pub slots: Vec<crate::slots::Slot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_path: Option<String>,
     pub state: PrinterState,
@@ -44,6 +46,7 @@ impl Observation {
 impl From<Printer> for Observation {
     fn from(p: Printer) -> Self {
         Self {
+            slots: crate::slots::binding(p.slots),
             job_path: p.job_path,
             state: p.state,
             detail: p.detail,
@@ -100,7 +103,7 @@ fn refused() -> Error {
 fn works_without_saving(action: &str) -> bool {
     matches!(action, "stop" | "cancel")
 }
-/// The hash of the job's reviewed file, which a Start must match. Cancel names its job by id
+/// The hash of the job's reviewed file and filament slots, which a Start must match. Cancel names its job by id
 /// and never reads the file, so a changed, deleted or unreachable file can't hold it up.
 async fn reviewed_file(
     safety: &Safety,
@@ -110,10 +113,7 @@ async fn reviewed_file(
     if works_without_saving(action) {
         return Ok(None);
     }
-    safety
-        .review_digest(job)
-        .await
-        .map_err(|error| crate::printers::unsent_read(crate::printers::before_send(error)))
+    crate::slots::review_digest(safety, job, action).await.map_err(|error| crate::printers::unsent_read(crate::printers::before_send(error)))
 }
 // Share disk decoding and restart invalidation with the fuzz target.
 fn parse_ledger(bytes: &[u8], now: u64) -> Result<Ledger, Error> {

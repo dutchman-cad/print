@@ -211,7 +211,9 @@ impl Printers {
             let target = self.bambu_facts(printer).await?;
             let facts =
                 serde_json::to_vec(&(&source_facts, &target)).map_err(|_| Error::Unavailable)?;
-            let setup = client.materials() + &hash(&facts);
+            let setup = client.materials()
+                + &hash(&facts)
+                + options.slot_map.as_deref().unwrap_or_default();
             if let Some(answer) = self.fits.known(files, printer, &setup).filter(|_| !fresh) {
                 return answer.map_err(Error::Refused);
             }
@@ -253,7 +255,7 @@ impl Printers {
         source: Facts,
         target: Facts,
     ) -> Result<(), Error> {
-        let config = profile.clone();
+        let config = crate::slots::configured(profile, options.slot_map.as_deref())?;
         let plate = crate::sliced_fit::check(file, options, profile, move |bytes, plate| {
             let plates = crate::sliced_model::plate_types(bytes, plate)?;
             let plate = plate.ok_or(Error::Unavailable)?;
@@ -264,6 +266,8 @@ impl Printers {
         .await?;
         let bytes = file_bytes(file).await?;
         // The nozzle and the loaded filament, as before a Start.
-        client.check_materials(&bytes, plate).await
+        client
+            .check_materials_mapped(&bytes, plate, options.slot_map.as_deref())
+            .await
     }
 }

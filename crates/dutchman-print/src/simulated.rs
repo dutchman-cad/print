@@ -364,6 +364,7 @@ impl Backend for Simulated {
         Some((
             p.kind.clone().unwrap_or_else(|| "simulated".into()),
             Options {
+                slot_map: None,
                 printer_profile: p.printer_profile.clone(),
                 print_profile: p.print_profile.clone(),
                 filament_profile: p.filament_profile.clone(),
@@ -630,6 +631,22 @@ impl Backend for Simulated {
                 }
             };
             crate::plates::annotate(input, &mut estimate).await;
+            let bytes = crate::safety::file_bytes(input).await?;
+            crate::slots::check_file_map(&bytes, options.slot_map.as_deref())?;
+            let explicit = options
+                .slot_map
+                .as_deref()
+                .map(crate::slots::parse_map)
+                .transpose()
+                .map_err(Error::Refused)?
+                .unwrap_or_default();
+            crate::slots::append_review(
+                &mut estimate,
+                &bytes,
+                &[],
+                &explicit,
+                options.slot_map.as_deref(),
+            );
             let mut jobs = self.jobs()?;
             if jobs.contains_key(job_id) {
                 return Err(Error::Refused("This job id is already in use.".into()));

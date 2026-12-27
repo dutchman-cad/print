@@ -968,7 +968,7 @@ fn job_field(
 ) -> Result<(), Problem> {
     if !matches!(
         key.as_str(),
-        "printer" | "printer_profile" | "print_profile" | "filament_profile" | "name" | "plate"
+        "printer" | "printer_profile" | "print_profile" | "filament_profile" | "name" | "plate" | "slot_map"
     ) && !crate::plates::api::field(&key)
         || fields.contains_key(&key)
     {
@@ -985,6 +985,9 @@ fn job_field(
         "printer_profile" | "print_profile" | "filament_profile"
     ) {
         crate::backend::validate_profile_name(&value).map_err(bad)?;
+    }
+    if key == "slot_map" {
+        crate::slots::parse_map(&value).map_err(bad)?;
     }
     fields.insert(key, value);
     Ok(())
@@ -1199,6 +1202,7 @@ async fn create_in(
         path = canonical;
     }
     let options = Options {
+        slot_map: fields.remove("slot_map"),
         name: Some(name),
         printer_profile: fields.remove("printer_profile"),
         print_profile: fields.remove("print_profile"),

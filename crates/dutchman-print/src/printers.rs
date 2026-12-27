@@ -27,6 +27,12 @@ type MachineGuard = Option<OwnedMutexGuard<()>>;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Prepared {
+    /// Decode only for Start: damaged slot data must never block Stop or Cancel.
+    /// Only written for a job with chosen slots, so that other jobs keep their saved shape.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    slot_map: Value,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    slot_observation: Value,
     job: Job,
     path: PathBuf,
     digest: String,
@@ -1624,6 +1630,12 @@ impl Printers {
         guard: &mut MachineGuard,
     ) -> Result<Job, Error> {
         self.check_action(&target.job.printer, "start")?;
+        if !target.slot_observation.is_null() {
+            crate::slots::check_snapshot(
+                &target.slot_observation,
+                self.printer(&target.job.printer).await?.slots,
+            )?;
+        }
         if self.moonraker.contains_key(&target.job.printer) {
             return self.start_moonraker(target, guard).await;
         }
@@ -1656,9 +1668,11 @@ impl Printers {
                 .iter()
                 .find(|p| p.id == target.job.printer)
                 .ok_or(Error::NotFound)?;
+            let selected_map = crate::slots::saved(&target.slot_map)?;
+            let slot_profile = crate::slots::configured(profile, selected_map)?;
             let name = target.filename.trim_end_matches(".gcode.3mf").to_owned();
             let payload = crate::bambu::start_payload(
-                profile,
+                &slot_profile,
                 &target.filename,
                 &name,
                 &bytes,
@@ -1670,11 +1684,12 @@ impl Printers {
                 ));
             }
             client
-                .upload(&target.filename, &bytes, target.plate)
+                .upload_mapped(&target.filename, &bytes, target.plate, selected_map)
                 .await?;
             target.staged = Some(target.filename.clone());
             self.publish(target).await?;
             client.ready().await?;
+            crate::slots::check_snapshot(&target.slot_observation, client.snapshot().await.slots)?;
             self.attempted(target).await?;
             self.publish(target).await?;
             let result = client.command(payload, &name, "RUNNING", None, guard).await;
@@ -1817,6 +1832,7 @@ impl Backend for Printers {
         Some((
             p.kind.clone().unwrap_or_else(|| "unknown".into()),
             Options {
+                slot_map: None,
                 printer_profile: p.printer_profile.clone(),
                 print_profile: p.print_profile.clone(),
                 filament_profile: p.filament_profile.clone(),
@@ -2002,7 +2018,14 @@ impl Backend for Printers {
                             "Prepared file or printer changed. Prepare and review again.",
                         ));
                     }
-                    client.check_materials(&bytes, target.plate).await?;
+                    crate::slots::check_snapshot(&target.slot_observation, live.slots)?;
+                    client
+                        .check_materials_mapped(
+                            &bytes,
+                            target.plate,
+                            crate::slots::saved(&target.slot_map)?,
+                        )
+                        .await?;
                 } else if target.attempted
                     && (target.remote.is_none() || target.remote != live.job_id)
                 {
@@ -2445,6 +2468,7 @@ impl Backend for Printers {
         options: Options,
     ) -> Reply<'a, Estimate> {
         Box::pin(async move {
+            options.validate().map_err(Error::Refused)?;
             let profile = self
                 .configs
                 .iter()
@@ -2456,6 +2480,7 @@ impl Backend for Printers {
             if let Some(client) = self.snapmaker.get(printer) {
                 return Err(client.refusal());
             }
+            let slot_profile = crate::slots::configured(profile, options.slot_map.as_deref())?;
             let sliced = crate::sliced::read(path, profile, &options).await?;
             if sliced.is_none() {
                 // Nothing to do on the printer for a model this printer cannot slice.
@@ -2512,16 +2537,31 @@ impl Backend for Printers {
                         })?
                 };
                 let bytes = file_bytes(&output.path).await?;
+                crate::slots::check_file_map(&bytes, options.slot_map.as_deref())?;
                 let filename = format!("dutchman-{}.gcode.3mf", hash(id.as_bytes()));
+                crate::slots::append_review(
+                    &mut output.estimate,
+                    &bytes,
+                    &status.slots,
+                    &slot_profile.ams_mapping,
+                    options.slot_map.as_deref(),
+                );
                 // Monitor-only preparation remains available; executable review is required for control.
                 let info = if profile.lan_control {
                     crate::bambu::start_payload(
-                        profile,
+                        &slot_profile,
                         &filename,
                         filename.trim_end_matches(".gcode.3mf"),
                         &bytes,
                         output.plate,
-                    )?
+                    )
+                    .map_err(|error| match error {
+                        Error::Refused(message) => Error::Refused(format!(
+                            "{message}{}",
+                            output.estimate.note.as_deref().unwrap_or_default()
+                        )),
+                        other => other,
+                    })?
                 } else {
                     Value::Null
                 };
@@ -2544,6 +2584,18 @@ impl Backend for Printers {
                 jobs.insert(
                     id.into(),
                     Prepared {
+                        // Someone chose slots by what was in them. Without a choice, the check
+                        // of each filament's material at Start is enough.
+                        slot_observation: if options.slot_map.is_some() {
+                            crate::slots::snapshot(status.slots)?
+                        } else {
+                            Value::Null
+                        },
+                        slot_map: options
+                            .slot_map
+                            .clone()
+                            .map(Value::String)
+                            .unwrap_or(Value::Null),
                         job: Job {
                             detail: None,
                             id: id.into(),
@@ -2627,6 +2679,14 @@ impl Backend for Printers {
             })?;
             // The text that was unpacked, so that a binary file's model is read too.
             crate::sliced_model::check_file(profile, &text, None, &mut output.estimate).await?;
+            let slots = self.printer(printer).await?.slots;
+            crate::slots::append_review(
+                &mut output.estimate,
+                &text,
+                &slots,
+                &slot_profile.ams_mapping,
+                None,
+            );
             drop((text, turn));
             // No printer but a Bambu reports its filament, so the person is asked to look.
             if output.estimate.sliced {
@@ -2660,6 +2720,8 @@ impl Backend for Printers {
             jobs.insert(
                 id.into(),
                 Prepared {
+                    slot_map: Value::Null,
+                    slot_observation: Value::Null,
                     job,
                     path: output.path,
                     digest: hash(&bytes),
@@ -3335,3 +3397,7 @@ impl Printers {
 tokio::task_local! {
     static TEST_PUBLISH_DELAY: (std::time::Duration, Arc<tokio::sync::Notify>);
 }
+
+#[cfg(test)]
+#[path = "slots/prepared_tests.rs"]
+mod slot_state_tests;

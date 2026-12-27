@@ -217,6 +217,7 @@ preserving the `.3mf`, `.stl`, `.gcode`, or `.bgcode` ending; stored inputs use 
 | `printer_profile` | string | No | Backend printer profile name |
 | `print_profile` | string | No | Backend print profile name |
 | `filament_profile` | string | No | Backend filament profile name |
+| `slot_map` | string | No | Explicit Bambu job mapping, for example `1=3,2=0`; 1-based filaments 1–64 to absolute AMS slots 0–15. At most 256 bytes. Replaces the configured map for this job; never chosen from a suggestion. Also accepted by the simulator for review |
 | `plate` | number as text | No | Plate of an already sliced 3MF to print, a whole number from 1. Bambu printers only |
 
 Each supplied field is nonempty plain UTF-8 text, at most 256 bytes, with no control
@@ -432,6 +433,48 @@ scope. Offline Bambu reports contain no cached slots. Moonraker (including U1),
 OctoPrint and Duet only report tools already present in status, with null filament
 attributes. PrusaLink tool-changer filament status is not reported by the shapes
 currently supported here. Tool reporting does not enable multi-tool Start.
+
+### Filament slot fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | integer or null | Zero-based AMS unit; null for tools and external spool |
+| `slot` | integer | Absolute zero-based AMS tray (`unit * 4 + tray`), tool number, or 254 for the external spool |
+| `material` | string or null | Reported material, at most 128 bytes; unknown stays null |
+| `color` | string or null | Reported hex RGB or RGBA, normalized to uppercase with a leading `#` |
+| `name` | string or null | Reported tool name where available; at most 128 bytes |
+| `remaining_percent` | integer or null | Reported remaining percent, 0–100 |
+| `active` | boolean or null | Reported selected tray/tool; null when unknown |
+| `empty` | boolean or null | Explicitly empty Bambu tray shape; unknown is null, not empty |
+| `source` | string | Provenance and limits of the observation; Bambu fields say "not confirmed on a real printer" |
+
+Bambu reads bounded deltas from its existing reports (four units, four trays each,
+plus external). Unknown or malformed values do not become loaded materials.
+Missing entries in a partial delta retain prior values; empty arrays clear their
+scope. Offline Bambu reports contain no cached slots. Moonraker (including U1),
+OctoPrint and Duet only report tools already present in status, with null filament
+attributes. PrusaLink tool-changer filament status is not reported by the shapes
+currently supported here. Tool reporting does not enable multi-tool Start.
+
+Preparation records requirements and advisory matches in `estimate.note`, which
+is also included verbatim in the Start summary. It reads at most 64 filament types
+and colors from bounded sliced settings or G-code comments. Empty slots, missing
+materials, and equally fitting slots are notes. Existing material and tooling
+refusals are preserved. Suggestions give the exact `--slot-map` or `ams_mapping`
+entries to use on a new preparation; they never alter a job. An explicit job map
+replaces configuration for that job; explicit maps always win over suggestions.
+Matching treats RGB and opaque RGBA as the same color.
+Malformed API maps return 400. Mapping another real backend is not supported yet
+(409); no machine action is sent by preparation. See [the guide](print.md#filament-slots).
+
+Saved slot fields use the existing private job storage and its 16 MiB state cap.
+Unknown saved slot object fields are ignored. Damaged optional slot fields do not
+prevent restoration or Stop/Cancel; Start refuses the affected job. Start compares
+slot identities, material, color and occupancy against preparation and confirmation;
+changes require review again. Remaining percent and active selection are excluded
+from that comparison. The Start digest also binds the saved review text containing
+the chosen map. Copies keep the map and observations; preparation for another
+printer rechecks them there. There are no new routes or automatic machine actions.
 
 ### Controls
 
@@ -1078,6 +1121,7 @@ percent), and `needs_clearing`.
 | `job_path` | string | Optional backend relative live path |
 | `progress` | number or null | Fraction rounded down to a whole percent |
 | `needs_clearing` | boolean or null | Whether bed acknowledgement is needed |
+| `slots` | array of objects | Reported slot identities, material, color and occupancy bound to Start and Clear; remaining_percent and active are null. Stop, Cancel, Pause and Resume ignore slot changes |
 
 Action bodies and queries accept only the optional string `confirmation` field.
 See [Request refusal details](#request-refusal-details) for content types, limits,
@@ -1576,6 +1620,21 @@ project show and the ordinary queue after an interrupted request. Preparation ne
 | file: missing, not a regular file, or larger than 200 MiB. Restore it or choose a smaller regular file. | Correct the project or read its tracked jobs as the message directs. |
 | options: use plain names of 1 to 256 bytes and a plate number from 1. | Correct the project or read its tracked jobs as the message directs. |
 | options: use the documented job options table. | Correct the project or read its tracked jobs as the message directs. |
+Filament-slot preparation refusals (no machine action is sent):
+
+| Message or template | What to do next |
+|---|---|
+| Use slot_map as filament=slot pairs, such as 1=3,2=0; use distinct filament numbers 1–64 and slots 0–15, within 256 bytes. | Correct the job option; malformed API maps return 400 |
+| The slot map names a filament outside the file's reported list. Map only filaments listed in the file, then prepare again. | Correct the job map; preparation returns 409 |
+| Slot mapping is not supported yet for this printer. Leave out slot_map and review the printer's own tool assignments. | Use the existing tool workflow; preparation returns 409 |
+
+For a job prepared with `slot_map`, Start refuses when the reported slots changed since then:
+"The filament slots changed since this job was prepared. Check them, then prepare and review again."
+Other jobs only need the right material in each slot, so a replaced spool doesn't block them. A
+slot that changes between the confirmation and Start is refused for every job. Damaged saved
+slot data uses the existing refusal "Prepared file or printer changed. Prepare and review
+again." Start refuses before sending. A mapping-related preparation error may append the advisory filament review.
+
 
 #### Something may have been sent: check the printer
 
@@ -1850,6 +1909,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | The G-code has a tool command that cannot be read, such as a T with no number or with extra characters. Slice the file again with plain T tool commands. | Check `sent` |
 | The active toolhead is unknown. Read fresh status and review the printer. | Check `sent` |
 | The Cura definition and settings files exceed 256 files or 64 MiB with their inherited definitions. Use smaller files, then prepare and review again. | Check `sent` |
+| The filament slots changed since this job was prepared. Check them, then prepare and review again. | Check `sent` |
 | The file names a printer model longer than 128 bytes, so it cannot be compared with this printer's. Slice the file again for this printer. | Check `sent` |
 | The installed head is not a printing head, so this machine is not a printer right now. | Check `sent` |
 | The job is already in that state. Read fresh status before another action. | Nothing was sent |
@@ -2291,6 +2351,7 @@ sliced_model.rs 1e93407d0d49695ddb7b31e6f98ec4ce662f69d70933faa1e8c73d3f4ecbf15d
 sliced_model.rs 22394b67cb11d4a43d22bb72f300906983bcc584ecdb808af6f93ef140146a50
 sliced_model.rs c132f48e6b233a7e1e2d5b3a8ba56266f09cd1ec749b9bce0db295d1f4ffff3d
 sliced_model.rs d61962b1a7a9fd18a1fe8d231f577d1e72b451642d236f5b8cc80b5f548368a8
+slots/mod.rs e1103bac668252026a8d3476a518363a4db196555129541e47350a85500a0074
 snapmaker.rs 9432aca305390d9637a2f85055d432d5e23630e9d75a90cffedb8149a0ebccde
 spools.rs 2b4d4a575f775769ebe2d1aa161678767582d067b722f27d709d7104e8d95e2a
 spools.rs 66c3f9e26229b0b5d7c1c1c13a17e5f8aed245fe053fb8c6bd2fe8dbe29a7cb5

@@ -1,8 +1,13 @@
-//! Bounded, read-only reports of the filament slots a printer names.
+//! Bounded, read-only filament observations and explicit job mapping review.
 mod inventory;
+mod mapping;
+mod review;
 
 pub(crate) use inventory::BambuSlots;
 pub use inventory::{duet, moonraker, octoprint};
+pub(crate) use mapping::{configured, saved};
+pub use mapping::{decode_option, parse_map, Map, MAP_HELP, MAP_UNSUPPORTED};
+pub(crate) use review::{append_review, check_file_map};
 
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +54,20 @@ fn color(value: &str) -> Option<String> {
         .then(|| format!("#{}", hex.to_ascii_uppercase()))
 }
 
+/// Consumable percentages and the selected tool can move without replacing a spool.
+/// Start binds the reported identity, material, color and occupancy instead.
+pub(crate) fn binding(slots: Vec<Slot>) -> Vec<Slot> {
+    slots
+        .into_iter()
+        .take(64)
+        .map(|mut slot| {
+            slot.remaining_percent = None;
+            slot.active = None;
+            slot
+        })
+        .collect()
+}
+
 pub fn words(slots: &[Slot]) -> String {
     if slots.is_empty() {
         return "Filament slots: not reported.".into();
@@ -82,6 +101,54 @@ pub fn words(slots: &[Slot]) -> String {
         lines.push_str(&format!(" ({}).\n", slot.source));
     }
     lines.trim_end().to_owned()
+}
+
+/// The ordinary file digest plus the exact saved review, including its explicit slot map.
+/// No slot data is read from disk on the Stop or Cancel path.
+pub(crate) async fn review_digest(
+    safety: &crate::safety::Safety,
+    job: Option<&str>,
+    action: &str,
+) -> Result<Option<String>, crate::backend::Error> {
+    use crate::backend::Backend;
+    let digest = safety.review_digest(job).await?;
+    if action != "start" {
+        return Ok(digest);
+    }
+    match (digest, job) {
+        (Some(digest), Some(id)) => {
+            let note = safety.job(id).await?.estimate.note;
+            let bytes = serde_json::to_vec(&(digest, note))
+                .map_err(|_| crate::backend::Error::Unavailable)?;
+            Ok(Some(crate::safety::hash(&bytes)))
+        }
+        _ => Ok(None),
+    }
+}
+
+pub(crate) fn snapshot(slots: Vec<Slot>) -> Result<serde_json::Value, crate::backend::Error> {
+    serde_json::to_value(binding(slots)).map_err(|_| crate::backend::Error::Unavailable)
+}
+
+const CHANGED: &str =
+    "The filament slots changed since this job was prepared. Check them, then prepare and review again.";
+pub(crate) fn check_snapshot(
+    saved: &serde_json::Value,
+    slots: Vec<Slot>,
+) -> Result<(), crate::backend::Error> {
+    if saved.is_null() {
+        return Ok(());
+    } // Jobs prepared before slot reporting.
+    let matches = saved
+        .as_array()
+        .filter(|a| a.len() <= 64)
+        .and_then(|_| serde_json::from_value::<Vec<Slot>>(saved.clone()).ok())
+        .is_some_and(|old| old == binding(slots));
+    if matches {
+        Ok(())
+    } else {
+        Err(crate::backend::Error::NotSent(CHANGED.into()))
+    }
 }
 
 pub(crate) fn redact(slots: &mut [Slot], secrets: &[Option<&str>]) {

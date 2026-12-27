@@ -169,6 +169,9 @@ enum Command {
         print_profile: Option<String>,
         #[arg(long)]
         filament_profile: Option<String>,
+        /// Explicit Bambu filament-to-slot pairs, for example 1=3,2=0.
+        #[arg(long)]
+        slot_map: Option<String>,
         /// The plate to print from an already sliced 3MF with several, for Bambu printers.
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
         plate: Option<u32>,
@@ -1035,6 +1038,7 @@ async fn command(
                 printer_profile,
                 print_profile,
                 filament_profile,
+                slot_map,
                 plate,
                 bed_clear,
                 yes,
@@ -1053,6 +1057,7 @@ async fn command(
                     &file,
                     &printer,
                     Options {
+                        slot_map,
                         name: Some(name.clone()),
                         printer_profile,
                         print_profile,

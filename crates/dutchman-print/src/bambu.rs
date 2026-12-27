@@ -729,8 +729,17 @@ impl Client {
     }
     /// Stages bytes without starting a print, after a read-only readiness check.
     pub async fn upload(&self, filename: &str, bytes: &[u8], plate: u32) -> Result<(), Error> {
+        self.upload_mapped(filename, bytes, plate, None).await
+    }
+    pub(crate) async fn upload_mapped(
+        &self,
+        filename: &str,
+        bytes: &[u8],
+        plate: u32,
+        selected: Option<&str>,
+    ) -> Result<(), Error> {
         self.check_control()?;
-        self.check_materials(bytes, plate).await?;
+        self.check_materials_mapped(bytes, plate, selected).await?;
         if self
             .state
             .borrow()
@@ -764,8 +773,18 @@ impl Client {
     }
 
     pub async fn check_materials(&self, bytes: &[u8], plate: u32) -> Result<(), Error> {
+        self.check_materials_mapped(bytes, plate, None).await
+    }
+    pub(crate) async fn check_materials_mapped(
+        &self,
+        bytes: &[u8],
+        plate: u32,
+        selected: Option<&str>,
+    ) -> Result<(), Error> {
         self.ready().await?;
-        control::check_materials(&self.config, bytes, &self.state.borrow().fields, plate).map_err(
+        let config = crate::slots::configured(&self.config, selected)?;
+        crate::slots::check_file_map(bytes, selected)?;
+        control::check_materials(&config, bytes, &self.state.borrow().fields, plate).map_err(
             |error| match error {
                 Error::Refused(mut message) => {
                     if let Some(secret) = self.config.access_code.as_deref() {

@@ -41,6 +41,7 @@ fn printer() -> crate::backend::Printer {
 
 fn options() -> crate::backend::Options {
     crate::backend::Options {
+        slot_map: Some("1=3".into()),
         plate: Some(1),
         printer_profile: Some("synthetic".into()),
         print_profile: Some("synthetic".into()),
@@ -160,6 +161,7 @@ fn intent() -> crate::confirmation::Intent {
 
 fn observation() -> crate::confirmation::Observation {
     crate::confirmation::Observation {
+        slots: Vec::new(),
         job_path: Some("synthetic".into()),
         state: PrinterState::Idle,
         detail: Some("synthetic".into()),

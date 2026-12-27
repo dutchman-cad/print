@@ -17,6 +17,9 @@ Not released yet. Tested against simulated printers.
 
 
 - [Place several parts on one plate](docs/print.md#several-parts-on-one-plate), with repeated models, keep-outs, and an offline SVG preview (real slicer validation pending).
+| Feature | Status |
+|---|---|
+| [Filament slots](docs/print.md#filament-slots), sliced-file matching and explicit per-job mapping | Not confirmed on a real Bambu printer yet |
 
 - Prepare and estimate jobs from 3MF or STL files with separately installed slicers, or print
   [files that are already sliced](docs/print.md#already-sliced-files).
