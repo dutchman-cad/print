@@ -512,7 +512,8 @@ pub(crate) fn private_diagnostic(text: &str, mut message: String) -> String {
                 for (key, value) in table {
                     if matches!(
                         key.as_str(),
-                        "password_hash" | "camera_url"
+                        "password_hash"
+                            | "camera_url"
                             | "camera_user"
                             | "camera_password"
                             | "token"

@@ -151,3 +151,33 @@ pub(crate) fn inspect(config: &crate::config::Config) -> (Vec<String>, Vec<Strin
 pub(crate) mod io;
 
 pub(crate) mod pending;
+
+/// Read-only inspection of the bounded inbox ledger; unknown fields stay compatible.
+pub(crate) fn valid_saved(bytes: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Saved {
+        records: Vec<SavedRecord>,
+    }
+    #[derive(Deserialize)]
+    struct SavedRecord {
+        name: String,
+        hash: String,
+        stamp: io::Stamp,
+        job: Option<String>,
+        queued: bool,
+        reason: Option<String>,
+    }
+    bytes.len() <= 2 << 20
+        && serde_json::from_slice::<Saved>(bytes).is_ok_and(|ledger| {
+            ledger.records.len() <= MAX_RECORDS
+                && ledger.records.iter().all(|r| {
+                    let _ = (&r.stamp, r.queued);
+                    io::allowed(&r.name)
+                        && (r.hash.is_empty() || r.hash.len() == 64)
+                        && r.job
+                            .as_ref()
+                            .is_none_or(|id| crate::validate_job_id(id).is_ok())
+                        && r.reason.as_ref().is_none_or(|reason| reason.len() <= 1024)
+                })
+        })
+}

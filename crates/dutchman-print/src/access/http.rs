@@ -4,22 +4,30 @@ use crate::access::{self, Principal, Requirement};
 use axum::extract::ConnectInfo;
 use std::net::SocketAddr;
 
-fn refused() -> Response {
+fn refused(attempt_possible: bool) -> Response {
     (
         StatusCode::FORBIDDEN,
         ProblemMessage {
-            message: access::REFUSAL.into(),
-            not_sent: true,
+            message: if attempt_possible {
+                "This login may not do that; ask the person who runs Print for access.".into()
+            } else {
+                access::REFUSAL.into()
+            },
+            not_sent: !attempt_possible,
         },
     )
         .into_response()
+}
+pub(super) fn denied(request: &Request) -> Response {
+    let path = request.uri().path();
+    refused(path.starts_with("/api/v1/jobs/") || path.starts_with("/api/v1/queue/"))
 }
 pub(super) fn hidden() -> Problem {
     (
         StatusCode::NOT_FOUND,
         ProblemMessage {
             message: "Not found. List the resources available to this login.".into(),
-            not_sent: true,
+            not_sent: false,
         },
     )
 }
@@ -120,12 +128,9 @@ pub(super) async fn run(
     if !slicer_key
         // A route without a rule has no printer check either, so a login limited to some
         // printers never gets it.
-        && !rule.map_or(
-            principal.role == access::Role::Operate && principal.printers.is_none(),
-            |rule| access::allows(principal.role, rule, principal.view_may_stop),
-        )
+        && !rule.is_some_and(|rule| access::allows(principal.role, rule, principal.view_may_stop))
     {
-        return refused();
+        return refused(path.starts_with("/api/v1/jobs/") || path.starts_with("/api/v1/queue/"));
     }
     let mut json = None;
     if request.method() == Method::POST
@@ -167,7 +172,9 @@ pub(super) async fn run(
                 Requirement::Operate
             };
             if !access::allows(principal.role, rule, principal.view_may_stop) {
-                return refused();
+                return refused(
+                    path.starts_with("/api/v1/jobs/") || path.starts_with("/api/v1/queue/"),
+                );
             }
         }
     }
@@ -306,6 +313,25 @@ async fn scope(
     principal: &Principal,
 ) -> Result<(), Problem> {
     let path = uri.path();
+    // Aggregate stores and project file imports cannot be safely narrowed by a printer id.
+    // Refuse these for scoped logins until their complete reports support that scope.
+    if path == "/metrics"
+        || [
+            "/api/v1/projects",
+            "/api/v1/results",
+            "/api/v1/statistics",
+            "/api/v1/spools",
+            "/api/v1/care",
+            "/api/v1/folders",
+            "/api/v1/queue/plan",
+            "/api/v1/history/",
+        ]
+        .iter()
+        .any(|prefix| path.starts_with(prefix))
+    {
+        return Err(hidden());
+    }
+
     let query = Query::<Vec<(String, String)>>::try_from_uri(uri)
         .map_err(|_| hidden())?
         .0;

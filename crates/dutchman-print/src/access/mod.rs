@@ -10,12 +10,11 @@ use std::{
     collections::{HashMap, VecDeque},
     net::IpAddr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
-pub const REFUSAL: &str =
-    "Nothing was sent. This login may not do that; ask the person who runs Print for access.";
+pub const REFUSAL: &str = "This login may not do that; ask the person who runs Print for access.";
 const MAX_ENTRIES: usize = 64;
 #[derive(Clone, Copy, Debug, Deserialize, clap::ValueEnum, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -66,7 +65,7 @@ impl Principal {
 struct Login {
     principal: Principal,
     hash: String,
-    verified: Mutex<Option<[u8; 32]>>,
+    verified: OnceLock<[u8; 32]>,
 }
 type Failures = HashMap<IpAddr, VecDeque<Instant>>;
 #[derive(Clone, Default)]
@@ -102,7 +101,7 @@ impl Access {
                     view_may_stop: config.server.view_may_stop,
                 },
                 hash,
-                verified: Mutex::new(known),
+                verified: known.map_or_else(OnceLock::new, OnceLock::from),
             });
         }
         Ok(Self {
@@ -133,9 +132,7 @@ impl Access {
         let digest = password::token(&entry.hash, password);
         entry
             .verified
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
+            .get()
             .filter(|known| hardening::same(known.as_slice(), digest.as_slice()))
             .map(|_| entry.principal.clone())
     }
@@ -147,20 +144,15 @@ impl Access {
         if !password::verify(&entry.hash, password) {
             return None;
         }
-        *entry
-            .verified
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(password::token(&entry.hash, password));
+        let _ = entry.verified.set(password::token(&entry.hash, password));
         Some(entry.principal.clone())
     }
     /// Delay only failed attempts. A correct credential, including Stop, never enters this path.
     pub fn failed(&self, address: Option<IpAddr>, now: Instant) -> bool {
         let Some(address) = address else { return false };
-        let mut failures = self
-            .failures
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Ok(mut failures) = self.failures.try_lock() else {
+            return true;
+        };
         failures.retain(|_, attempts| {
             attempts
                 .back()
@@ -179,10 +171,9 @@ impl Access {
     }
     pub fn signed_in(&self, address: Option<IpAddr>) {
         if let Some(ip) = address {
-            self.failures
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&ip);
+            if let Ok(mut failures) = self.failures.try_lock() {
+                failures.remove(&ip);
+            }
         }
     }
 }

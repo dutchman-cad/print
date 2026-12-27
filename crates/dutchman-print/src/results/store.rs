@@ -150,7 +150,7 @@ pub(super) fn scan<T: serde::de::DeserializeOwned>(
         journal.valid_bytes = end;
     }
 }
-fn answer_valid(answer: &Answer) -> bool {
+pub(super) fn answer_valid(answer: &Answer) -> bool {
     let j = Judgment {
         verdict: answer.judgment.verdict,
         count: answer.judgment.count,

@@ -451,7 +451,8 @@ fn json_requested(raw: &[std::ffi::OsString]) -> bool {
             Some("print" | "status" | "cancel" | "stop" | "pause" | "resume") => true,
             Some(
                 "cost" | "doctor" | "check" | "config-check" | "find" | "history" | "stats"
-                | "printers" | "profiles" | "fingerprint" | "queue" | "care" | "spool" | "project" | "result",
+                | "printers" | "profiles" | "fingerprint" | "queue" | "care" | "spool" | "project"
+                | "result",
             ) => values.any(|v| v == "--json"),
             _ => false,
         };
@@ -1567,7 +1568,7 @@ async fn real_command(
             .await
             .map_err(|_| "Cannot listen on the selected address.")?;
         let metrics = config.server.metrics;
-        
+
         let kept = dutchman_print::kept_files::Store::new(data, config.clone());
         let projects_folder = config.projects.folder.clone();
         let farm_page = farm_page_allowed(

@@ -119,7 +119,11 @@ async fn every_route_with_every_role_is_checked_before_actions() {
                     "{role:?} {method} {path}: {body}"
                 );
                 assert!(body.contains(REFUSAL));
-                assert!(body.contains("\"sent\":false"));
+                if path.starts_with("/api/v1/jobs/") || path.starts_with("/api/v1/queue/") {
+                    assert!(!body.contains("\"sent\":false"));
+                } else {
+                    assert!(body.contains("\"sent\":false"));
+                }
             } else {
                 assert_ne!(status, StatusCode::UNAUTHORIZED, "{path}");
                 assert!(!body.contains(REFUSAL), "{role:?} {path}: {body}");

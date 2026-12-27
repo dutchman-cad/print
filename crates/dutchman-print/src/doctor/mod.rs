@@ -1,5 +1,6 @@
 //! Read-only troubleshooting, isolated from service state and machine command locks.
 //! Only explicit report export and local cube slicing write files.
+mod access;
 mod care;
 mod computer;
 mod printers;
@@ -159,6 +160,7 @@ pub async fn run(flags: &Flags, path: &Path, data: &Path) -> Report {
         service::check(flags, path)
     );
     let mut checks = vec![config_check];
+    checks.extend(access::check(config.as_ref(), path));
     checks.extend(computer);
     checks.extend(slicers);
     checks.extend(printers);

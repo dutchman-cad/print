@@ -10,6 +10,40 @@ pub enum Requirement {
 }
 /// Exhaustive route policy. HEAD uses the GET policy. Unknown routes fail closed.
 pub const ROUTES: &[(&str, &str, Requirement)] = &[
+    ("POST", "/api/v1/inspect", Requirement::Queue),
+    ("GET", "/api/v1/projects", Requirement::Read),
+    ("POST", "/api/v1/projects", Requirement::Queue),
+    ("POST", "/api/v1/projects/check", Requirement::Queue),
+    ("GET", "/api/v1/projects/{id}", Requirement::Read),
+    ("DELETE", "/api/v1/projects/{id}", Requirement::Queue),
+    ("POST", "/api/v1/projects/{id}/queue", Requirement::Queue),
+    (
+        "POST",
+        "/api/v1/projects/{id}/parts/{part}/mark",
+        Requirement::Queue,
+    ),
+    ("GET", "/api/v1/folders", Requirement::Read),
+    ("GET", "/api/v1/queue/plan", Requirement::Read),
+    ("GET", "/api/v1/care", Requirement::Read),
+    ("POST", "/api/v1/care", Requirement::Queue),
+    ("DELETE", "/api/v1/care/{id}", Requirement::Queue),
+    ("POST", "/api/v1/care/{id}/done", Requirement::Queue),
+    ("GET", "/api/v1/care/log", Requirement::Read),
+    ("GET", "/api/v1/care/suggest", Requirement::Read),
+    ("GET", "/api/v1/printers/{id}/camera", Requirement::Read),
+    ("GET", "/metrics", Requirement::Read),
+    ("GET", "/api/v1/statistics", Requirement::Read),
+    ("GET", "/api/v1/spools", Requirement::Read),
+    ("POST", "/api/v1/spools", Requirement::Queue),
+    ("POST", "/api/v1/spools/{id}/set", Requirement::Queue),
+    ("POST", "/api/v1/spools/{id}/load", Requirement::Queue),
+    ("POST", "/api/v1/spools/unload", Requirement::Queue),
+    ("DELETE", "/api/v1/spools/{id}", Requirement::Queue),
+    ("GET", "/api/v1/results", Requirement::Read),
+    ("GET", "/api/v1/results/summary", Requirement::Read),
+    ("GET", "/api/v1/results/{job}", Requirement::Read),
+    ("POST", "/api/v1/results/{job}", Requirement::Queue),
+    ("POST", "/api/v1/history/{id}/again", Requirement::Queue),
     ("GET", "/healthz", Requirement::Read),
     ("GET", "/", Requirement::Read),
     ("GET", "/farm", Requirement::Read),
@@ -62,9 +96,10 @@ pub fn route(method: &str, path: &str) -> Option<Requirement> {
             *m == method && {
                 let mut actual = path.split('/');
                 let matches = pattern.split('/').all(|part| {
-                    actual
-                        .next()
-                        .is_some_and(|value| !value.is_empty() && part == "{id}" || value == part)
+                    actual.next().is_some_and(|value| {
+                        !value.is_empty() && part.starts_with('{') && part.ends_with('}')
+                            || value == part
+                    })
                 });
                 matches && actual.next().is_none()
             }

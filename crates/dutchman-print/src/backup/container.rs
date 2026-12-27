@@ -137,7 +137,7 @@ pub(super) fn interpreted_limit(name: &str) -> Option<u64> {
         Some(MAX_HISTORY)
     } else if matches!(
         name,
-        "jobs.json" | "queue.json" | "saved.json" | "safety.json"
+        "jobs.json" | "queue.json" | "saved.json" | "safety.json" | "kept-files/index.json"
     ) || (name.starts_with("simulation-")
         && (name.ends_with(".safety.json") || name.ends_with(".printers.json")))
     {

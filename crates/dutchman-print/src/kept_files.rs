@@ -578,6 +578,7 @@ impl Store {
                                 }),
                             };
                         History {
+                            result: None,
                             can_repeat: Some(reason.is_none()),
                             repeat_reason: reason.map(str::to_owned),
                             record,
@@ -591,6 +592,7 @@ impl Store {
             fallback
                 .into_iter()
                 .map(|record| History {
+                    result: None,
                     record,
                     can_repeat: Some(false),
                     repeat_reason: Some(STORAGE.into()),
@@ -601,6 +603,8 @@ impl Store {
 }
 #[derive(Serialize)]
 pub struct History {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<crate::results::Answer>,
     #[serde(flatten)]
     pub record: crate::history::Record,
     /// Left out while no files are kept, so the history stays as it is.

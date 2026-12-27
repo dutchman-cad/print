@@ -403,3 +403,28 @@ pub async fn summary(root: &Path, filter: &Filter) -> Result<Summary, Error> {
     }
     Ok(summary)
 }
+
+/// Doctor validates journals without taking result, history, or machine locks.
+pub(crate) fn valid_saved(bytes: &[u8], context: bool) -> bool {
+    if bytes.len() as u64 > store::MAX_BYTES || (!bytes.is_empty() && !bytes.ends_with(b"\n")) {
+        return false;
+    }
+    let mut count = 0usize;
+    bytes
+        .strip_suffix(b"\n")
+        .unwrap_or(bytes)
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .all(|line| {
+            count = count.saturating_add(1);
+            count <= if context { 100_000 } else { store::MAX_ANSWERS }
+                && line.len() as u64 <= store::MAX_LINE
+                && if context {
+                    serde_json::from_slice::<context::Context>(line)
+                        .is_ok_and(|row| row.validate().is_ok())
+                } else {
+                    serde_json::from_slice::<Answer>(line)
+                        .is_ok_and(|row| store::answer_valid(&row))
+                }
+        })
+}

@@ -5,6 +5,7 @@ fn time(s: &str) -> OffsetDateTime {
 }
 pub(super) fn record(id: usize, printer: &str, outcome: &str, seconds: u64) -> Record {
     Record {
+        who: None,
         cost: None,
         progress: None,
         printer: printer.into(),

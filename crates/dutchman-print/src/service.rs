@@ -22,11 +22,14 @@ pub async fn serve_until(
     let (signal, stopped) = tokio::sync::oneshot::channel::<()>();
     let (camera_stop, camera_stopped) = tokio::sync::watch::channel(false);
     let app = app.layer(axum::Extension(Stopping(camera_stopped)));
-    let server = axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
-        .with_graceful_shutdown(async {
-            let _ = stopped.await;
-        })
-        .into_future();
+    let server = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
+        let _ = stopped.await;
+    })
+    .into_future();
     tokio::pin!(server);
     let result = tokio::select! {
         result = &mut server => Some(result),

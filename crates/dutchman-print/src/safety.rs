@@ -564,18 +564,29 @@ impl Safety {
         &self,
         records: Vec<crate::history::Record>,
     ) -> Vec<crate::kept_files::History> {
-        match self.kept.as_ref().filter(|store| store.enabled()) {
+        let results = if let Some(root) = &self.history_root {
+            crate::results::decorate(root, records.clone()).await
+        } else {
+            Vec::new()
+        };
+        let mut rows = match self.kept.as_ref().filter(|store| store.enabled()) {
             Some(store) => store.reports(records).await,
             None => records
                 .into_iter()
                 .map(|record| crate::kept_files::History {
                     record,
+                    result: None,
                     can_repeat: None,
                     repeat_reason: None,
                 })
-                .collect(),
+                .collect::<Vec<_>>(),
+        };
+        for (row, result) in rows.iter_mut().zip(results) {
+            row.result = result.result;
         }
+        rows
     }
+
     pub fn with_history(mut self, root: std::path::PathBuf) -> Self {
         self.history_root = Some(root);
         self
@@ -587,7 +598,7 @@ impl Safety {
             return;
         }
         // Progress comes again with the next read, and must never replace a finished print here.
-        if matches!(&task, HistoryTask::Job(job, _) if !matches!(
+        if matches!(task.base(), HistoryTask::Job(job, _) if !matches!(
             job.state,
             JobState::Done | JobState::Cancelled | JobState::Failed | JobState::Ended
         )) {
@@ -1581,7 +1592,11 @@ impl Backend for Safety {
     ) -> Reply<'a, Estimate> {
         Box::pin(async move {
             let digest = hash(&file_bytes(path).await?);
-            let filament = options.filament_profile.clone().or_else(|| self.inner.queue_profile(printer).and_then(|(_, o)| o.filament_profile));
+            let filament = options.filament_profile.clone().or_else(|| {
+                self.inner
+                    .queue_profile(printer)
+                    .and_then(|(_, o)| o.filament_profile)
+            });
             let slots = if options.slot_map.is_some() {
                 crate::slots::start::capture(
                     options.slot_map.as_deref(),
@@ -1623,7 +1638,14 @@ impl Backend for Safety {
                     .await;
             }
             if let Some(root) = &self.history_root {
-                crate::results::context::prepared(root, id, filament, estimate.sliced, self.inner.as_ref()).await;
+                crate::results::context::prepared(
+                    root,
+                    id,
+                    filament,
+                    estimate.sliced,
+                    self.inner.as_ref(),
+                )
+                .await;
             }
             let record = if self.history_root.is_some() {
                 let record = async {
@@ -1812,7 +1834,11 @@ impl Backend for Safety {
                     "Prepared job changed. Prepare and review the job again.".into(),
                 ));
             }
-            if self.stops.lock().await.contains_key(id) {
+            if self
+                .stops
+                .try_lock()
+                .is_ok_and(|stops| stops.contains_key(id))
+            {
                 return Err(Error::Refused(
                     "Start was cancelled. Prepare a new job.".into(),
                 ));
@@ -1898,7 +1924,12 @@ impl Backend for Safety {
                 self.queue_history(HistoryTask::Started(id.into(), time));
             }
 
-            if self.stops.lock().await.contains_key(id) || self.barrier(&job.printer) != epoch {
+            if self
+                .stops
+                .try_lock()
+                .is_ok_and(|stops| stops.contains_key(id))
+                || self.barrier(&job.printer) != epoch
+            {
                 // Backends reconcile uncertain starts and verify the live job before cancelling.
                 if let Ok(job) = self.inner.job(id).await {
                     if job.state == JobState::Cancelled {
@@ -2123,7 +2154,10 @@ impl Backend for Safety {
             self.spool_notes(&mut job);
             self.review_cost(&mut job);
             if matches!(job.state, JobState::Printing | JobState::Paused)
-                && self.stops.lock().await.contains_key(id)
+                && self
+                    .stops
+                    .try_lock()
+                    .is_ok_and(|stops| stops.contains_key(id))
             {
                 let job = self.inner.cancel(id).await?;
                 self.record_job_best_effort(&job);

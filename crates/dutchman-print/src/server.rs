@@ -552,6 +552,13 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
             }
         }
     };
+    if !matches!(gate, Gate::Open)
+        && !crate::access::requirement(request.method().as_str(), request.uri().path()).is_some_and(
+            |rule| crate::access::allows(principal.role, rule, principal.view_may_stop),
+        )
+    {
+        return access_guard::denied(&request);
+    }
     if matches!(gate, Gate::Off) {
         return (
             StatusCode::NOT_FOUND,
@@ -573,7 +580,7 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
         || (request.uri().path() == "/metrics" && !app.config.metrics)
         || (request.method() == Method::GET && request.uri().path() == "/api/v1/folders")
     {
-        return next.run(request).await;
+        return access_guard::run(app, request, next, principal, matches!(gate, Gate::Open)).await;
     }
     let unreadable = if stop_needs(&request) {
         prepare_for_stop(app).await.err()
@@ -1662,7 +1669,13 @@ async fn history(
         .map_err(backend_error)?;
     if csv {
         let headers = [(axum::http::header::CONTENT_TYPE, "text/csv; charset=utf-8")];
-        return Ok((headers, crate::results::csv(&crate::results::decorate(&app.config.storage.data_dir, records).await)).into_response());
+        return Ok((
+            headers,
+            crate::results::csv(
+                &crate::results::decorate(&app.config.storage.data_dir, records).await,
+            ),
+        )
+            .into_response());
     }
     Ok(Json(app.backend.history_reports(records).await).into_response())
 }
@@ -1682,12 +1695,12 @@ async fn history_summary(
     ))
 }
 
+#[path = "access/http.rs"]
+mod access_guard;
 #[path = "inbox/worker.rs"]
 mod inbox;
 #[path = "results/routes.rs"]
 mod result_routes;
-#[path = "access/http.rs"]
-mod access_guard;
 
 #[path = "job_folders.rs"]
 mod job_folders;

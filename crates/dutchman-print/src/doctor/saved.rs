@@ -39,6 +39,20 @@ pub(super) fn check(root: &Path) -> Vec<Check> {
     let mut checks = vec![
         inspect(
             root,
+            "results.jsonl",
+            "data-folder.results",
+            32 << 20,
+            |bytes| crate::results::valid_saved(bytes, false),
+        ),
+        inspect(
+            root,
+            "result-context.jsonl",
+            "data-folder.result-context",
+            32 << 20,
+            |bytes| crate::results::valid_saved(bytes, true),
+        ),
+        inspect(
+            root,
             "kept-files/index.json",
             "data-folder.kept-files",
             16 << 20,
@@ -93,6 +107,16 @@ pub(super) fn check(root: &Path) -> Vec<Check> {
                     &format!("data-folder.cost-{}", checks.len()),
                     64 << 10,
                     crate::cost_history::valid_saved,
+                ));
+                continue;
+            }
+            if file.starts_with("inbox-") && file.ends_with(".json") {
+                checks.push(inspect(
+                    root,
+                    file,
+                    &format!("data-folder.inbox-{}", checks.len()),
+                    2 << 20,
+                    crate::inbox::valid_saved,
                 ));
                 continue;
             }

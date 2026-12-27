@@ -110,13 +110,23 @@ fn relocate(entry: &Entry, bytes: &[u8], old: &Path, new: &Path) -> Result<Vec<u
     let jobs = name == "jobs.json"
         || (name.starts_with("simulation-") && name.ends_with(".printers.json"));
     let saved = name == "saved.json";
-    if !safety && !jobs && !saved {
+    let kept = name == "kept-files/index.json";
+    if !safety && !jobs && !saved && !kept {
         return Ok(bytes.to_vec());
     }
     container::json_limits(bytes)?;
     let mut value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
     let map = value.as_object_mut().ok_or(INVALID)?;
-    if safety {
+    if kept {
+        if let Some(recipes) = map
+            .get_mut("recipes")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            for recipe in recipes.values_mut() {
+                move_path(recipe.get_mut("input"), old, new)?;
+            }
+        }
+    } else if safety {
         // These fields are not saved by current Print. Strip them even from an older archive.
         for key in ["cleared", "clearance", "beds", "bed_reasons"] {
             map.remove(key);

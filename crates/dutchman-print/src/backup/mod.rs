@@ -196,12 +196,23 @@ const STATE_NAMES: &[(&str, &str)] = &[
     ("results.jsonl", ""),
     ("result-context.jsonl", ""),
     ("care.json", ""),
+    ("statistics.json", ""),
+    ("statistics-recovery.json", ""),
+    ("spools.json", ""),
+    ("mqtt-discovery.json", ""),
+    ("cost-", ".json"),
+    ("messages-", ".json"),
+    ("messages-", ".json.rate"),
+    ("messages-", ".json.result"),
     ("inbox-", ".json"),
     ("simulation-", ".json"),
     ("stop-", ".json"),
 ];
 fn kind(name: &str) -> &'static str {
     if name.contains('/') {
+        if name.starts_with("projects/") || name == "kept-files/index.json" {
+            return "state";
+        }
         if name
             .split('/')
             .next()

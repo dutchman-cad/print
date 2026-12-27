@@ -39,10 +39,42 @@ pub(super) fn redact(path: &Path) -> Result<(Vec<u8>, Vec<String>)> {
             }
         }
     }
+    scrub_secrets(&mut table, "", &mut reenter);
     // URL credentials can also hide inside paths or future noncredential string values.
     scrub_urls(&mut table, "", &mut reenter);
     let bytes = toml::to_string(&table).map_err(|_| INVALID)?.into_bytes();
     Ok((bytes, reenter))
+}
+fn scrub_secrets(table: &mut toml::Table, prefix: &str, reenter: &mut Vec<String>) {
+    for key in [
+        "password",
+        "password_hash",
+        "password_file",
+        "camera_url",
+        "camera_user",
+        "camera_password",
+        "token",
+        "token_file",
+        "address",
+        "address_file",
+    ] {
+        if table.remove(key).is_some() {
+            reenter.push(format!("{prefix}{key}"));
+        }
+    }
+    for (key, value) in table {
+        match value {
+            toml::Value::Table(child) => scrub_secrets(child, &format!("{prefix}{key}."), reenter),
+            toml::Value::Array(items) => {
+                for (n, item) in items.iter_mut().enumerate() {
+                    if let Some(child) = item.as_table_mut() {
+                        scrub_secrets(child, &format!("{prefix}{key}[{}].", n + 1), reenter);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 fn scrub_urls(table: &mut toml::Table, prefix: &str, reenter: &mut Vec<String>) {
     for (key, value) in table {
@@ -73,6 +105,13 @@ fn scrub_value(value: &mut toml::Value, field: &str, reenter: &mut Vec<String>) 
 fn backup_secret_policy_covers_every_config_field() {
     fn config(
         crate::config::Config {
+            cost: _,
+            history: _,
+            access,
+            folders: _,
+            mqtt,
+            messages,
+            projects: _,
             backend,
             slicer,
             slicers,
@@ -83,7 +122,11 @@ fn backup_secret_policy_covers_every_config_field() {
         }: crate::config::Config,
     ) {
         let crate::config::Backend { kind: _, slice: _ } = backend;
-        let crate::config::Server { farm_page: _ } = server;
+        let crate::config::Server {
+            farm_page: _,
+            metrics: _,
+            view_may_stop: _,
+        } = server;
         let crate::slicer_upload::Section {
             enabled: _,
             keys: _,
@@ -93,6 +136,39 @@ fn backup_secret_policy_covers_every_config_field() {
             events: _,
             timeout_seconds: _,
         }) = notify
+        {}
+        for crate::access::Entry {
+            name: _,
+            role: _,
+            password_file: _,
+            password_hash: _,
+            printers: _,
+        } in access
+        {}
+        if let Some(crate::mqtt_status::Config {
+            host: _,
+            port: _,
+            tls: _,
+            ca_file: _,
+            user: _,
+            password: _,
+            password_file: _,
+            topic_prefix: _,
+            discovery: _,
+        }) = mqtt
+        {}
+        for crate::messages::Config {
+            kind: _,
+            address: _,
+            address_file: _,
+            preview: _,
+            token: _,
+            token_file: _,
+            quiet: _,
+            per_hour: _,
+            printer: _,
+            events: _,
+        } in messages
         {}
         for crate::slicer::Config {
             kind: _,
@@ -104,6 +180,14 @@ fn backup_secret_policy_covers_every_config_field() {
         } in slicer.into_iter().chain(slicers.into_values())
         {}
         for crate::config::Printer {
+            average_watts: _,
+            per_hour: _,
+            camera_url: _,
+            camera_user: _,
+            camera_password: _,
+            camera_rotate: _,
+            file_setup: _,
+            keep_out: _,
             kind: _,
             slicer: _,
             url: _,
