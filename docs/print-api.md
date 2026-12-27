@@ -1177,7 +1177,7 @@ the printer and read fresh status before doing anything else. Do not start the p
 
 | Message or template | What may have reached the printer |
 |---|---|
-| A pause was sent to the printer, but the command that ends the print was not: the pause was not confirmed in time. The pause may still take effect, for example when heating ends. Read fresh status and confirm again, or use the printer's own controls. | The command |
+| A pause was sent to the printer, but the command that ends the print was not. The printer may still be running, may already be paused, or may pause later, for example when heating ends. Read fresh status and confirm again, or use the printer's own controls. | The command |
 | Cancel reply was lost. Read fresh status to reconcile the job; the command will not be repeated. | The command |
 | Dispatch was already attempted. Read the tracked job and reconcile its outcome; never retry automatically. | The command |
 | Duet command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command. | The command |

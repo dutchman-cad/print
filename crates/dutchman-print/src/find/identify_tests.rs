@@ -347,10 +347,13 @@ async fn requests_are_limited_at_once_and_in_total() {
     tokio::spawn(async move {
         let open = Arc::new(AtomicUsize::new(0));
         while let Ok((mut socket, _)) = listener.accept().await {
-            all.fetch_add(1, Ordering::SeqCst);
-            let (open, peak) = (open.clone(), peak.clone());
+            let (all, open, peak) = (all.clone(), open.clone(), peak.clone());
             tokio::spawn(async move {
-                request(&mut socket).await;
+                // Another program can connect to this port too; count only this search's requests.
+                if !request(&mut socket).await.contains("host: 192.168.7.") {
+                    return;
+                }
+                all.fetch_add(1, Ordering::SeqCst);
                 let now = open.fetch_add(1, Ordering::SeqCst) + 1;
                 peak.fetch_max(now, Ordering::SeqCst);
                 tokio::time::sleep(Duration::from_millis(30)).await;

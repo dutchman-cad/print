@@ -1018,8 +1018,12 @@ async fn fingerprint_refuses_an_unusable_serial_and_unreadable_certificate() {
     // TLS reads only the key from the certificate; the details report parses its dates.
     let key = rcgen::generate_simple_self_signed(vec!["TESTSERIAL".into()]).unwrap();
     let mut der = key.cert.der().to_vec();
-    // Put a letter into the first validity date (a 13-byte UTCTime).
-    let date = der.windows(2).position(|w| w == [0x17, 0x0d]).unwrap();
+    // Put a letter into the first validity date, a 13-byte UTCTime for 1975. The random serial
+    // number comes earlier and can hold the first two bytes, so the year is matched too.
+    let date = der
+        .windows(4)
+        .position(|w| w == [0x17, 0x0d, b'7', b'5'])
+        .unwrap();
     der[date + 2] = b'X';
     let server = rustls::ServerConfig::builder_with_provider(crate::tls_provider())
         .with_safe_default_protocol_versions()
