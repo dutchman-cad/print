@@ -8,11 +8,7 @@ fn refused(attempt_possible: bool) -> Response {
     (
         StatusCode::FORBIDDEN,
         ProblemMessage {
-            message: if attempt_possible {
-                "This login may not do that; ask the person who runs Print for access.".into()
-            } else {
-                access::REFUSAL.into()
-            },
+            message: access::REFUSAL.into(),
             not_sent: !attempt_possible,
         },
     )
@@ -20,7 +16,27 @@ fn refused(attempt_possible: bool) -> Response {
 }
 pub(super) fn denied(request: &Request) -> Response {
     let path = request.uri().path();
-    refused(path.starts_with("/api/v1/jobs/") || path.starts_with("/api/v1/queue/"))
+    if access::requirement(request.method().as_str(), path).is_none() {
+        let methods = [
+            "GET", "HEAD", "POST", "DELETE", "PUT", "PATCH", "OPTIONS", "TRACE",
+        ]
+        .into_iter()
+        .filter(|method| access::requirement(method, path).is_some())
+        .collect::<Vec<_>>();
+        if !methods.is_empty() {
+            return (
+                StatusCode::METHOD_NOT_ALLOWED,
+                [(header::ALLOW, methods.join(","))],
+                "Method Not Allowed",
+            )
+                .into_response();
+        }
+    }
+    refused(
+        path.starts_with("/api/v1/jobs/")
+            || path.starts_with("/api/v1/queue/")
+            || path == "/api/v1/confirmations",
+    )
 }
 pub(super) fn hidden() -> Problem {
     (
@@ -130,7 +146,11 @@ pub(super) async fn run(
         // printers never gets it.
         && !rule.is_some_and(|rule| access::allows(principal.role, rule, principal.view_may_stop))
     {
-        return refused(path.starts_with("/api/v1/jobs/") || path.starts_with("/api/v1/queue/"));
+        return refused(
+            path.starts_with("/api/v1/jobs/")
+                || path.starts_with("/api/v1/queue/")
+                || path == "/api/v1/confirmations",
+        );
     }
     let mut json = None;
     if request.method() == Method::POST
@@ -173,7 +193,9 @@ pub(super) async fn run(
             };
             if !access::allows(principal.role, rule, principal.view_may_stop) {
                 return refused(
-                    path.starts_with("/api/v1/jobs/") || path.starts_with("/api/v1/queue/"),
+                    path.starts_with("/api/v1/jobs/")
+                        || path.starts_with("/api/v1/queue/")
+                        || path == "/api/v1/confirmations",
                 );
             }
         }

@@ -103,7 +103,10 @@ async fn every_route_with_every_role_is_checked_before_actions() {
         let root = tempfile::tempdir().unwrap();
         let (router, _, _) = setup(root.path(), role, false, false);
         for (method, pattern, rule) in ROUTES {
-            let path = pattern.replace("{id}", "nonexistent");
+            let path = pattern
+                .replace("{id}", "nonexistent")
+                .replace("{job}", "nonexistent")
+                .replace("{part}", "1");
             let (status, body) = request(router.clone(), method, &path, "{}").await;
             if *rule == Requirement::Slicer {
                 assert_eq!(status, StatusCode::NOT_FOUND);
@@ -194,7 +197,7 @@ async fn a_route_without_a_rule_is_refused_to_a_login_limited_to_some_printers()
     for limited in [true, false] {
         let (router, _, _) = setup(root.path(), Role::Operate, limited, false);
         let (_, body) = request(router, "GET", "/api/v1/not-in-the-table", "").await;
-        assert_eq!(body.contains(REFUSAL), limited, "{body}");
+        assert!(body.contains(REFUSAL), "{body}");
     }
 }
 #[test]

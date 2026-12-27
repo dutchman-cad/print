@@ -137,6 +137,9 @@ fn relocate(entry: &Entry, bytes: &[u8], old: &Path, new: &Path) -> Result<Vec<u
         {
             for review in reviews.values_mut() {
                 move_path(review.get_mut("path"), old, new)?;
+                if let Some(project) = review.get_mut("project") {
+                    move_path(project.get_mut("data"), old, new)?;
+                }
             }
         }
     } else {
@@ -155,6 +158,10 @@ fn move_path(value: Option<&mut serde_json::Value>, old: &Path, new: &Path) -> R
         if let Some(path) = value.as_str() {
             let source = old.to_str().ok_or(INVALID)?.replace('\\', "/");
             let portable = path.replace('\\', "/");
+            if portable.trim_end_matches('/') == source.trim_end_matches('/') {
+                *value = serde_json::Value::String(new.to_str().ok_or(INVALID)?.into());
+                return Ok(());
+            }
             if let Some(relative) =
                 portable.strip_prefix(&format!("{}/", source.trim_end_matches('/')))
             {
