@@ -247,6 +247,7 @@ fn job_fields_are_documented() {
 fn record_fields_are_documented() {
     assert_fields(
         &crate::kept_files::History {
+            result: None,
             record: record(),
             can_repeat: Some(false),
             repeat_reason: Some("File not kept.".into()),

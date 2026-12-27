@@ -5707,3 +5707,6 @@ mod windows_replacement_tests {
         assert_eq!(read_state(&path).await.unwrap(), new);
     }
 }
+
+#[cfg(test)]
+crate::stack_all::state_lock_test!();

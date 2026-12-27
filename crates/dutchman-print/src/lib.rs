@@ -19,6 +19,13 @@
     )
 )]
 
+// The combined tests also expand a private state-lock regression inside Safety.
+#[cfg(test)]
+extern crate self as dutchman_print;
+#[cfg(test)]
+#[path = "../tests/stack_all.rs"]
+mod stack_all;
+
 /// Writes one line to standard error and to the log file, if `serve` has one. Unlike
 /// `eprintln!`, a failed write is ignored, so a closed log pipe cannot stop an action, a Stop
 /// or the service.

@@ -268,6 +268,9 @@ impl Farm {
         });
         let mut settings = dutchman_print::ServerConfig {
             projects_folder: config.projects.folder.clone(),
+            folders: config.folders.clone(),
+            access: dutchman_print::access::Access::load(&config, &dir.join("config.toml"))
+                .unwrap(),
             clock: clock.clone(),
             kept_files: Some(store.clone()),
             ..Default::default()
