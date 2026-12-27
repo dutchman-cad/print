@@ -99,6 +99,7 @@ pub(crate) fn report(
         detail: Some(detail),
         needs_clearing: None,
         needs_clearing_reason: None,
+        camera: config.camera_url.is_some(),
         job_path: None,
         job_id: None,
         job_name: None,

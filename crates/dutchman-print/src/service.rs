@@ -9,6 +9,9 @@ const DRAIN: Duration = Duration::from_secs(5);
 // Keep the drain budget for confirmed machine actions; it is not an OS guarantee.
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(6);
 
+#[derive(Clone)]
+pub(crate) struct Stopping(pub(crate) tokio::sync::watch::Receiver<bool>);
+
 pub async fn serve_until(
     listener: tokio::net::TcpListener,
     app: axum::Router,
@@ -17,6 +20,8 @@ pub async fn serve_until(
 ) -> Result<(), std::io::Error> {
     use std::future::IntoFuture as _;
     let (signal, stopped) = tokio::sync::oneshot::channel::<()>();
+    let (camera_stop, camera_stopped) = tokio::sync::watch::channel(false);
+    let app = app.layer(axum::Extension(Stopping(camera_stopped)));
     let server = axum::serve(listener, app)
         .with_graceful_shutdown(async {
             let _ = stopped.await;
@@ -27,6 +32,7 @@ pub async fn serve_until(
         result = &mut server => Some(result),
         () = stop => None,
     };
+    camera_stop.send_replace(true);
     let _ = signal.send(());
     // Disconnecting a transport while its command is in flight can lose the
     // reply or force a reconnect. Drain first, then release printer resources.

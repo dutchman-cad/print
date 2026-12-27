@@ -68,6 +68,7 @@ pub struct ServerConfig {
     pub slicer_upload: crate::slicer_upload::Keys,
     /// Serve the read-only farm page at `/` and `/farm`.
     pub farm_page: bool,
+    pub cameras: crate::camera::Cameras,
 }
 impl Default for ServerConfig {
     fn default() -> Self {
@@ -83,6 +84,7 @@ impl Default for ServerConfig {
             notify: None,
             slicer_upload: Default::default(),
             farm_page: true,
+            cameras: Default::default(),
         }
     }
 }
@@ -266,6 +268,7 @@ pub fn router_with_shutdown(
     }
     let confirmations =
         Confirmations::new(Some(config.storage.data_dir.join("confirmations.json")));
+    let cameras = config.cameras.clone();
     let app = Arc::new(App {
         backend: safety.clone(),
         stateless: Arc::new(crate::safety::Safety::new(backend.clone())),
@@ -330,6 +333,7 @@ pub fn router_with_shutdown(
         .route("/api/v1/care/{id}/done", post(care_routes::done))
         .route("/api/v1/care/log", get(care_routes::log))
         .route("/api/v1/care/suggest", get(care_routes::suggest))
+        .route("/api/v1/printers/{id}/camera", get(crate::camera::route))
         .route("/api/v1/history", get(history))
         .route("/api/v1/history/summary", get(history_summary))
         .route(
@@ -347,6 +351,7 @@ pub fn router_with_shutdown(
         .route("/api/v1/printers/{id}/clear", post(clear))
         .route("/slicer/api/version", get(slicer_routes::version))
         .route("/slicer/api/files/local", post(slicer_routes::upload))
+        .layer(Extension(cameras))
         .layer(DefaultBodyLimit::max(limit))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .layer(middleware::from_fn(hardening::security_headers))
@@ -474,6 +479,9 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
             Some(response) => response,
             None => next.run(request).await,
         };
+    }
+    if crate::camera::is_request(&request) {
+        return next.run(request).await;
     }
     let unreadable = if stop_needs(&request) {
         prepare_for_stop(app).await.err()

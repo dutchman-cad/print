@@ -424,6 +424,7 @@ impl Backend for Simulated {
                             Some(JobState::Paused) => PrinterState::Paused,
                             _ => PrinterState::Idle,
                         },
+                        camera: p.camera_url.is_some(),
                         job_path: None,
                         job_id: active.map(|j| j.id.clone()),
                         job_name: active.map(|j| j.name.clone()),

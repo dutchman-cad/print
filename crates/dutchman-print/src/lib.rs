@@ -32,6 +32,7 @@ pub mod backend;
 pub mod bambu;
 mod build_volume;
 pub mod care;
+pub mod camera;
 pub mod check;
 pub mod config;
 pub mod config_check;

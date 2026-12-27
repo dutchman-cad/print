@@ -71,6 +71,9 @@ pub enum JobState {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Printer {
+    /// Only written when a camera is configured, so other reports stay as they were.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub camera: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_path: Option<String>,
     pub id: String,
@@ -596,6 +599,7 @@ pub(crate) mod coverage_tests {
             needs_clearing_reason: None,
             job_id: None,
             job_name: None,
+            camera: false,
             job_path: None,
             progress: Some(0.125),
             seconds_left: Some(42),

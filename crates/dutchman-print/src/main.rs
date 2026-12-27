@@ -153,6 +153,14 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Save one camera picture; never acknowledges bed clearance.
+    Camera {
+        printer: String,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long)]
+        force: bool,
+    },
     /// Show a tracked CLI job.
     Status {
         #[arg(required_unless_present = "server")]
@@ -524,6 +532,16 @@ async fn run(args: Args) -> Result<(), CliError> {
         dutchman_serve::prepare_data_dir(&data_dir).map_err(|_| data_dir_refusal(&data_dir))?;
         return care_cli::run(flags, &data_dir, &config).await;
     }
+    if let Command::Camera {
+        printer,
+        output,
+        force,
+    } = &args.command
+    {
+        return dutchman_print::camera::run(&config, printer, output, *force)
+            .await
+            .map_err(Into::into);
+    }
     if let Command::Profiles { slicer, kind, json } = &args.command {
         let report = dutchman_print::slicer::profiles::list(&config, slicer.as_deref(), *kind)?;
         if *json {
@@ -673,6 +691,7 @@ async fn run(args: Args) -> Result<(), CliError> {
         let notify = notify_settings(&config, &data_dir);
         let slicer_upload = dutchman_print::slicer_upload::Keys::new(&config);
         let farm_page = config.server.farm_page;
+        let cameras = dutchman_print::camera::Cameras::new(&config);
         let backend = Arc::new(Simulated::new(config, Arc::new(WallClock))?);
         let login = std::env::var("DUTCHMAN_PRINT_PASSWORD")
             .ok()
@@ -695,6 +714,7 @@ async fn run(args: Args) -> Result<(), CliError> {
             confirmation_ttl: Duration::from_secs(confirmation_seconds),
             notify,
             slicer_upload,
+            cameras,
             farm_page,
             ..Default::default()
         };
@@ -1049,6 +1069,7 @@ async fn command(
             Command::Inspect(_)
             | Command::Terminal(_)
             | Command::Care(_)
+            | Command::Camera { .. }
             | Command::Init(_)
             | Command::Find(_)
             | Command::Doctor(_)
@@ -1381,6 +1402,7 @@ async fn real_command(
             confirmation_ttl: Duration::from_secs(confirmation_seconds),
             notify,
             slicer_upload,
+            cameras: dutchman_print::camera::Cameras::new(config),
             farm_page,
             ..Default::default()
         };
