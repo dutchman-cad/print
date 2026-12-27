@@ -588,8 +588,12 @@ pub async fn printer_values(
         .collect()
 }
 pub async fn printer_text(root: &Path, printers: &[crate::backend::Printer]) -> String {
+    printer_text_with(root, printers, false).await
+}
+
+pub async fn printer_text_with(root: &Path, printers: &[crate::backend::Printer], slots: bool) -> String {
     let names = due_names(root).await;
-    let mut text = crate::text_report(printers);
+    let mut text = crate::text_report_with(printers, slots);
     for p in printers {
         if let Some(due) = names.get(&p.id) {
             text.push_str(&format!(

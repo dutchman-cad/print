@@ -74,6 +74,8 @@ pub struct Printer {
     /// Only written when a camera is configured, so other reports stay as they were.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub camera: bool,
+    #[serde(default)]
+    pub slots: Vec<crate::slots::Slot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_path: Option<String>,
     pub id: String,
@@ -642,6 +644,7 @@ pub(crate) mod coverage_tests {
             progress: Some(0.125),
             seconds_left: Some(42),
             nozzle_temperature: None,
+            slots: Vec::new(),
             bed_temperature: None,
         }
     }

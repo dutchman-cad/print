@@ -550,6 +550,7 @@ impl Client {
             nozzle_temperature: status
                 .pointer("/printer/temp_nozzle")
                 .and_then(Value::as_f64),
+            slots: Vec::new(),
             bed_temperature: status.pointer("/printer/temp_bed").and_then(Value::as_f64),
         };
         if let (Some(id), Some(name), Some(outcome)) = (
@@ -607,6 +608,7 @@ impl Client {
             progress: None,
             seconds_left: None,
             nozzle_temperature: None,
+            slots: Vec::new(),
             bed_temperature: None,
         }
     }

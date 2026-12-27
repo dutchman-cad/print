@@ -328,6 +328,7 @@ pub fn report(config: &crate::config::Printer, status: &Value) -> Printer {
         progress: layers(info).filter(|_| active),
         seconds_left: None,
         nozzle_temperature: None,
+        slots: Vec::new(),
         bed_temperature: None,
     };
     let degrees = |label: &str, key: &str| {
@@ -571,6 +572,7 @@ impl Client {
             progress: None,
             seconds_left: None,
             nozzle_temperature: None,
+            slots: Vec::new(),
             bed_temperature: None,
         }
     }
