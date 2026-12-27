@@ -21,8 +21,6 @@
 
 // The combined tests also expand a private state-lock regression inside Safety.
 #[cfg(test)]
-extern crate self as dutchman_print;
-#[cfg(test)]
 #[path = "../tests/stack_all.rs"]
 mod stack_all;
 

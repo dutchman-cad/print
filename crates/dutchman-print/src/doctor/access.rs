@@ -14,7 +14,7 @@ pub(super) fn check(config: Option<&crate::config::Config>, path: &Path) -> Vec<
                 let text = text.strip_suffix("\r\n").or_else(|| text.strip_suffix('\n')).unwrap_or(&text);
                 !text.is_empty() && text.len() <= 1024 && !text.chars().any(char::is_control)
             });
-        Some(Check::new(&format!("access-password-{}", n+1), if good { ResultKind::Fine } else { ResultKind::Broken },
+        Some(Check::new(format!("access-password-{}", n + 1), if good { ResultKind::Fine } else { ResultKind::Broken },
             if good { "The access password file is readable and private." } else { "An access password file is damaged, missing, or not private." },
             if good { "No change needed." } else { "Correct the private password file before restarting; keep the running service available for Stop and Cancel." }))
     }).collect()
