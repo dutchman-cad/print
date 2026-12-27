@@ -68,14 +68,19 @@ only see the current process namespace and are a snapshot, never permission to
 remove a lock; one held by Dutchman Print itself is fine. Doctor also reads `care.json`
 with an 8 MiB cap and validates its tasks, totals and completion log without taking
 care or history locks. A missing care file is fine. Damage or an unreadable file is
-reported as `data-folder.care`; doctor never repairs, renames or changes it. Other
-saved job files are not opened. Inspection's `printers.file_setup` configuration is
+reported as `data-folder.care`; doctor never repairs, renames or changes it. Doctor also checks `statistics.json` (16 MiB), `spools.json` (4 MiB),
+`mqtt-discovery.json` (1 MiB), and up to 1,024 message position, rate, and result files
+(1 MiB, 4 KiB, and 6 bytes respectively). It reports a statistics recovery marker
+as incomplete coverage. It never repairs these files or copies their contents or
+message destination identifiers into a report. Other saved job files are not opened. Inspection's `printers.file_setup` configuration is
 validated by the same config check, including nozzle diameter and material limits.
 
 Slicer checks use preparation's discovery and preset lookup, and start each
 configured executable with `--version` (CuraEngine: `help`), with a three-second
 limit and 64 KiB output cap. Only a short dotted version following a known product name is shown, after checking
-configured private values; other output is withheld because wrappers can print private
+configured private values, including MQTT credentials and message tokens;
+when MQTT or messages use credential files, version text is withheld without opening
+those files. Other output is withheld because wrappers can print private
 paths. Unrecognized version formats need the slicer application. Only `--slice` creates
 private scratch folders under `--data-dir`, which it makes if needed, slices a built-in 5 mm
 cube for each printer that needs slicing, and removes its scratch folders. Each
@@ -4008,7 +4013,6 @@ about ten more:
 | `command` | Required. The program's full path, then its arguments; at most 32 items. Batch files are not supported yet. |
 | `events` | Which events run it; all four when left out. |
 | `timeout_seconds` | How long it may run, 1 to 300; 10 when left out. |
-
 | Event | `outcome` | When |
 |---|---|---|
 | `done` | `done` | The print finished. |
@@ -4556,7 +4560,7 @@ Success drops compare the last 14 days with the preceding 14 days and include bo
 there is no minimum sample count or claim of statistical significance.
 
 Statistics keeps private running totals in `statistics.json` as records leave the 10,000-record
-history. The archive is saved before rotation and replay is suppressed after restart. The file is
+history. The archive is saved before count- or size-based rotation and replay of every archived row is suppressed after restart. The file is
 limited to 16 MiB; unknown fields are ignored. Damaged state is put aside as
 `statistics.damaged-<random>.json`, with a durable `statistics-recovery.json` gap marker, rebuilt from retained records, and marked incomplete. Restore
 a valid backup for older numbers. A failed archive save defers history rotation and is retried by

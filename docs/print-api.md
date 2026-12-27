@@ -25,10 +25,8 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `DELETE /api/v1/care/{id}` | No body | 204, task removed |
 | `GET /api/v1/care/log` | Required `printer` query | 200, completion array, newest first |
 | `GET /api/v1/care/suggest` | Required `printer` query | 200, general habits and ready commands; adds nothing |
-
 | `GET /metrics` | No body; enabled with server.metrics | 200, Prometheus 0.0.4 text; 404 when disabled |
 | `GET /api/v1/statistics` | Optional since, until (RFC 3339), by (printer, material, file, weekday, month) | 200, statistics report; read-only local data |
-
 | `GET /api/v1/spools` | No query fields | 200, spool report |
 | `POST /api/v1/spools` | `{"name":"Black PLA","material":"PLA","color":"Black","left":750}` | 201, spool report |
 | `POST /api/v1/spools/{id}/set` | `{"left":180.5}` | 200, spool report |
@@ -849,7 +847,6 @@ Unloading an empty slot succeeds. Removing a loaded spool also unloads it.
 |---|---|---|
 | `spools` | array | At most 1,000 spool objects |
 | `warnings` | array of strings | Damaged storage, unavailable history, or accounting-cap guidance |
-
 | Spool field | Type | Meaning |
 |---|---|---|
 | `id` | string | Generated 32-character lowercase hexadecimal ID |
@@ -1277,23 +1274,23 @@ may have been attempted. They cannot authorize a Start, Stop, or bed-clear ackno
 
 | Message or template | What to do next |
 |---|---|
-| Camera is not configured. Set camera_url for this printer. | Configure the camera on the selected printer. |
-| Camera picture is not ready. Try again in one second. | Wait for a first complete picture, then read again. |
-| Camera picture is unavailable. Check the camera address, credentials, and connection, then try again. | Correct the camera configuration or connection. |
-| Camera read stopped because the service is shutting down. | Wait until the service is running again. |
-| Set camera_url to an http or https picture URL without credentials or a fragment, camera_rotate to 0, 90, 180, or 270, and both camera_user and camera_password for Basic authentication. | Correct the private config. |
-| Cannot create a private camera picture. Choose a writable output folder. | Choose an output folder you can write to. |
-| Cannot save the camera picture. Choose a new output file or use --force to replace it. | Choose an unused output path or explicitly replace the file. |
-| Cannot save the camera picture. Check the output folder. | Check access to the output folder. |
+| Camera is not configured. Set camera_url for this printer. | Nothing was sent |
+| Camera picture is not ready. Try again in one second. | Nothing was sent |
+| Camera picture is unavailable. Check the camera address, credentials, and connection, then try again. | Nothing was sent |
+| Camera read stopped because the service is shutting down. | Nothing was sent |
+| Set camera_url to an http or https picture URL without credentials or a fragment, camera_rotate to 0, 90, 180, or 270, and both camera_user and camera_password for Basic authentication. | Nothing was sent |
+| Cannot create a private camera picture. Choose a writable output folder. | Nothing was sent |
+| Cannot save the camera picture. Choose a new output file or use --force to replace it. | Nothing was sent |
+| Cannot save the camera picture. Check the output folder. | Nothing was sent |
 
 #### Read-only statistics errors
 
 | Message or template | What it tells you |
 |---|---|
-| Statistics input is too large or has invalid dates. Use a narrower period or repair the saved history. | No machine action; correct the input |
-| Statistics since must be before until. Choose an increasing period. | No machine action; correct the period |
-| Cannot save statistics.json. Check the private data folder and available space; printer actions are unaffected. | No machine action; repair storage |
-| Cannot write statistics output. Check the output destination. | No machine action; repair output |
+| Statistics input is too large or has invalid dates. Use a narrower period or repair the saved history. | Nothing was sent |
+| Statistics since must be before until. Choose an increasing period. | Nothing was sent |
+| Cannot save statistics.json. Check the private data folder and available space; printer actions are unaffected. | Nothing was sent |
+| Cannot write statistics output. Check the output destination. | Nothing was sent |
 
 #### Something may have been sent: check the printer
 
@@ -1370,7 +1367,6 @@ does not say so, it adds “Nothing happened at the printer.”
 | The sliced 3MF repeats a plate. Export it again. | Nothing was sent |
 | Printer is not configured. Choose an id from the configuration file. | Nothing was sent |
 | Printer {id} has invalid file_setup settings. Set a positive nozzle diameter up to 10 mm, up to 64 plain filament types, and a plain firmware flavor; nozzle_diameter settings must agree. | Nothing was sent |
-
 | Cannot save message results. Check the private data folder and retry messages test. | Nothing was sent |
 | Test messages were attempted, but results could not be saved. Check the private data folder before testing again. | Nothing was sent |
 | Use at most 16 message destinations. | Nothing was sent |
@@ -1664,14 +1660,14 @@ action was requested):
 
 | Message | What to do |
 |---|---|
-| `Use a weight from 0 to 1000000 grams, with at most one decimal place.` | Supply a supported weight |
-| `Use nonempty spool names, materials, colors and printer IDs of at most 256 bytes, without control characters.` | Correct the text |
-| `Use a filament slot from 0 to 15.` | Supply a supported slot |
-| `Spool not found. Run spool list and use its ID.` | List spools again |
-| `Spool records are busy. Try the spool command again.` | Retry the local record operation |
-| `Spool records are full. Remove an unused spool first.` | Free a spool record |
-| `Spool routes take no query fields. Use the JSON request fields.` | Drop the query fields |
-| Cannot update spools.json. Check the private data folder's permissions, free space and file contents; printer controls are unaffected. | Restore writable private spool storage |
+| `Use a weight from 0 to 1000000 grams, with at most one decimal place.` | Nothing was sent |
+| `Use nonempty spool names, materials, colors and printer IDs of at most 256 bytes, without control characters.` | Nothing was sent |
+| `Use a filament slot from 0 to 15.` | Nothing was sent |
+| `Spool not found. Run spool list and use its ID.` | Nothing was sent |
+| `Spool records are busy. Try the spool command again.` | Nothing was sent |
+| `Spool records are full. Remove an unused spool first.` | Nothing was sent |
+| `Spool routes take no query fields. Use the JSON request fields.` | Nothing was sent |
+| Cannot update spools.json. Check the private data folder's permissions, free space and file contents; printer controls are unaffected. | Nothing was sent |
 
 <!-- not-sent-boundaries
 backend.rs 200f84ed7cd594697b5a19fe67e86784c60129abe1dd82551508ab075bd32b52
