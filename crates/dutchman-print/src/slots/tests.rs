@@ -248,6 +248,14 @@ fn saved_snapshot_ignores_future_fields_but_refuses_changes_and_damage() {
     for bad in [json!(false), json!({}), json!([{}])] {
         assert!(check_snapshot(&bad, slots.clone()).is_err());
     }
+    let mut choice = start::capture(Some("1=3"), slots.clone()).unwrap();
+    choice["observation"] = Value::Null;
+    assert!(start::check(&choice, slots.clone(), b"").is_err());
+    for key in ["0", "01", "65"] {
+        let mut choice = start::capture(Some("1=3"), slots.clone()).unwrap();
+        choice["map"] = json!({key:3});
+        assert!(start::check(&choice, slots.clone(), b"").is_err());
+    }
     assert!(check_snapshot(&Value::Null, slots).is_ok());
 }
 

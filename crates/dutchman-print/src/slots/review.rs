@@ -222,6 +222,7 @@ pub(crate) fn check_selected(
         let index = filament
             .parse::<usize>()
             .ok()
+            .filter(|n| (1..=64).contains(n) && n.to_string() == filament.as_str())
             .and_then(|n| n.checked_sub(1));
         let material = index
             .and_then(|n| needs.material.get(n))
@@ -237,7 +238,11 @@ pub(crate) fn check_selected(
         let valid = matches!(fits.as_slice(), [slot] if slot.empty == Some(false)
             && slot.material.as_deref().is_some_and(|have| material.is_none_or(|need| need.eq_ignore_ascii_case(have)))
             && color.is_none_or(|need| slot.color.as_deref().is_some_and(|have| same_color(need, have))));
-        if index.is_none() || *selected > 15 || !valid {
+        if index.is_none()
+            || index.is_some_and(|n| !needs.material.is_empty() && n >= needs.material.len())
+            || *selected > 15
+            || !valid
+        {
             return Err(crate::backend::Error::NotSent(super::start::CHOICE.into()));
         }
     }

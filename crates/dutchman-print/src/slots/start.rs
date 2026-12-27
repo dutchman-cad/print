@@ -30,7 +30,7 @@ pub(crate) fn check(saved: &Value, slots: Vec<Slot>, bytes: &[u8]) -> Result<(),
     }
     let choice: Choice =
         serde_json::from_value(saved.clone()).map_err(|_| Error::NotSent(CHOICE.into()))?;
-    if choice.map.is_empty() || choice.map.len() > 64 {
+    if choice.map.is_empty() || choice.map.len() > 64 || !choice.observation.is_array() {
         return Err(Error::NotSent(CHOICE.into()));
     }
     super::check_snapshot(&choice.observation, slots.clone())?;
