@@ -222,6 +222,9 @@ pub fn draw(
                 field(p, "total_layers")
             ));
             lines.push(format!("Slots: {}", field(p, "slots")));
+            if p.get("care_due").is_some() {
+                lines.push(format!("Care due: {}", field(p, "care_due")));
+            }
             lines.push(format!("Notes: {}", field(p, "notes")));
             lines.push(format!("Last error: {}", field(p, "last_error")));
             lines.push(format!("Detail: {}", field(p, "detail")));
@@ -285,7 +288,7 @@ pub fn draw(
             ));
             lines.push(progress(p, data.read_at, data.utc_offset));
             if plain {
-                for name in ["job_name", "detail", "needs_clearing_reason"] {
+                for name in ["job_name", "detail", "needs_clearing_reason", "care_due"] {
                     if p.get(name).is_some() {
                         lines.push(format!("  {name}: {}", field(p, name)));
                     }
@@ -354,6 +357,18 @@ pub fn draw(
                 text(word(p, "detail")),
                 text(word(p, "needs_clearing_reason"))
             ));
+        }
+        for p in data.printers.iter().take(64) {
+            if p.get("care_due")
+                .and_then(Value::as_array)
+                .is_some_and(|due| !due.is_empty())
+            {
+                messages.push(format!(
+                    "{}: Care due: {}",
+                    text(word(p, "name")),
+                    field(p, "care_due")
+                ));
+            }
         }
         if plain && !messages.is_empty() {
             lines.push("Messages:".into());

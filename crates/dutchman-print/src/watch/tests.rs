@@ -672,3 +672,36 @@ fn resize_clears_old_rows_and_wide_cells_when_entering_and_leaving_small_view() 
         "\x1b[1;1H\x1b[2K短い\x1b[2;1H\x1b[2K".as_bytes()
     );
 }
+
+#[test]
+fn care_reminders_are_visible_and_terminal_safe_in_every_watch_view() {
+    let mut data = fixture();
+    data.printers[0]["care_due"] = json!(["Inspect nozzle\u{1b}[2J\nprivate"]);
+    for (view, plain) in [
+        (View::default(), false),
+        (View::default(), true),
+        (
+            View {
+                details: true,
+                ..View::default()
+            },
+            false,
+        ),
+    ] {
+        let lines = draw(
+            &data,
+            Size {
+                columns: 120,
+                rows: 20,
+            },
+            &view,
+            None,
+            None,
+            plain,
+        );
+        let text = lines.join("\n");
+        assert!(text.contains("Inspect nozzle"), "{text}");
+        assert!(!text.contains('\u{1b}'));
+        assert!(lines.iter().all(|line| !line.contains(char::is_control)));
+    }
+}

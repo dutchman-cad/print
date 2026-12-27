@@ -2277,6 +2277,7 @@ list, `queue?details=true`, `history?limit=10`, and (only for `--until done:JOB`
 `jobs/{id}`. It sends GET only, uses the existing Basic authentication, and never
 adds machine actions, routes, or schema fields. Status reads follow the farm page's
 five-second active / thirty-second quiet pace, with no overlapping snapshot reads.
+The optional printer `care_due` field is shown as advisory reminders.
 Unknown fields are ignored. Failed sections are labeled stale; scripts require
 fresh printer/queue reports for idle and a reported terminal job state for done.
 Terminal text displays visible Unicode names with cell-aware clipping and neutralizes

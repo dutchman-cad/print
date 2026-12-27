@@ -52,12 +52,23 @@ fn shell_tools_work_without_config_and_do_not_initialize_storage() {
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.starts_with(".TH DUTCHMAN-PRINT 1"));
-    assert!(text.contains("watch"));
+    for command in ["watch", "inspect", "doctor", "care"] {
+        assert!(text.contains(command), "Missing manual entry: {command}");
+    }
     assert!(!text.contains("_complete"));
     let output = cli().args(["_complete", "--", ""]).output().unwrap();
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
-    for name in ["watch", "queue", "completions", "manpage", "history"] {
+    for name in [
+        "watch",
+        "inspect",
+        "doctor",
+        "care",
+        "queue",
+        "completions",
+        "manpage",
+        "history",
+    ] {
         assert!(text.lines().any(|s| s == name), "{text}");
     }
 }

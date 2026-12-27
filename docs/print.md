@@ -4268,6 +4268,9 @@ thirty seconds while quiet, after the previous read finishes. Reads have a twent
 second deadline and a 2 MiB reply limit. Unavailable sections retain their previous
 values with a stale message. Watch owns no service locks or printer connections.
 A slow watch or broken output pipe does not stop the service or block Stop or Cancel.
+Advisory `care_due` reminders appear in messages, printer details and plain output.
+A damaged care file never turns a watch read into a requirement for Stop or Cancel;
+use `doctor` to check the file without changing it.
 
 | Key or option | What it does |
 |---|---|

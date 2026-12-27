@@ -274,3 +274,6 @@ fn output_error(_: io::Error) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod stack_tests;

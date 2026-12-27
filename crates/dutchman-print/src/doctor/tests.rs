@@ -573,7 +573,12 @@ async fn inspection_setup_is_validated_by_doctor_without_exposing_its_values() {
         );
         let report = run(&flags, &path, root.path()).await;
         assert_eq!(
-            report.checks.iter().find(|c| c.name == "config-file").unwrap().result,
+            report
+                .checks
+                .iter()
+                .find(|c| c.name == "config-file")
+                .unwrap()
+                .result,
             expected
         );
         let text = report.text();
@@ -589,8 +594,14 @@ fn care_diagnosis_never_repairs_or_locks_saved_data() {
     assert_eq!(care::check(root.path()).result, ResultKind::Fine);
     for (text, expected) in [
         ("{damaged private-care-note", ResultKind::Broken),
-        (r#"{"tasks":[],"totals":{},"seen":[],"log":[],"future":true}"#, ResultKind::Fine),
-        (r#"{"tasks":[],"totals":{},"seen":[],"log":[{}]}"#, ResultKind::Broken),
+        (
+            r#"{"tasks":[],"totals":{},"seen":[],"log":[],"future":true}"#,
+            ResultKind::Fine,
+        ),
+        (
+            r#"{"tasks":[],"totals":{},"seen":[],"log":[{}]}"#,
+            ResultKind::Broken,
+        ),
     ] {
         private(&path, text);
         let check = care::check(root.path());
@@ -599,7 +610,10 @@ fn care_diagnosis_never_repairs_or_locks_saved_data() {
         assert!(!check.sentence.contains("private-care-note"));
         assert!(!root.path().join("care.lock").exists());
     }
-    std::fs::File::create(&path).unwrap().set_len(crate::care::MAX_BYTES + 1).unwrap();
+    std::fs::File::create(&path)
+        .unwrap()
+        .set_len(crate::care::MAX_BYTES + 1)
+        .unwrap();
     assert_eq!(care::check(root.path()).result, ResultKind::Broken);
     #[cfg(unix)]
     {
