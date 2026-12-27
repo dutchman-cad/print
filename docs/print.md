@@ -3920,7 +3920,9 @@ to a different printer is prepared for that printer first, as described above.
 Proposals walk entries in FIFO order and configured printers in order. They skip
 busy, offline, uncleared, incompatible, and monitoring-only printers, and propose each
 printer only once. An unmatched entry does not block later entries with other targets.
-Proposals themselves reserve nothing and never start anything. An attempted dispatch
+Proposals themselves reserve nothing and never start anything.
+A queue refusal before its new backend attempt reports `sent: false` for that request;
+an earlier uncertain Start stays reserved and must still be checked at the printer. An attempted dispatch
 reserves its bound printer while the entry remains queued, even before telemetry reports
 printing and after an [uncertain](#words-used-here) failure. Unless Start explicitly reports nothing was sent,
 a failed or uncertain entry keeps that printer reserved until you remove it from the queue,

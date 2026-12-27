@@ -2358,7 +2358,9 @@ Clearance requires its own ordinary printer Clear challenge and action first.
 
 Send the challenge once to dispatch, with the ordinary unique 64-character lowercase
 hexadecimal `Plugin-Confirmation` header. Dispatch rechecks the proposal and consumes
-the confirmation under the ordinary single-use rules. It checks controls and bed
+the confirmation under the ordinary single-use rules. Queue refusals before a new backend
+attempt and confirmation-time file-read failures include `sent: false` for that request.
+This never resolves an earlier uncertain Start or releases its attempted reservation. It checks controls and bed
 readiness, then starts the job under the same rules as direct Start. Direct job Start refuses queued source or bound jobs; use queue
 dispatch. Invalid/missing confirmations, changed observations, missing clearance, and
 backend refusals retain the entry and record a safe `reason`. Dispatch uses the normal

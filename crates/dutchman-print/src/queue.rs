@@ -111,7 +111,8 @@ fn missing() -> Problem {
     )
 }
 fn refused(message: &str) -> Problem {
-    (StatusCode::CONFLICT, message.into())
+    // This queue request stopped before its backend attempt; older attempts stay reserved.
+    backend_error(Error::NotSent(message.into()))
 }
 pub(super) async fn load(app: &App) -> Result<Vec<Entry>, Problem> {
     match crate::safety::read_state(&app.config.storage.data_dir.join("queue.json")).await {
