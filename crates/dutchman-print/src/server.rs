@@ -101,6 +101,8 @@ impl Saved {
         self.files.as_deref().unwrap_or(id)
     }
 }
+#[path = "statistics/routes.rs"]
+mod statistics_routes;
 struct App {
     backend: Arc<crate::safety::Safety>,
     // Stop uses this while the saved files cannot be read: it never reads or writes them.
@@ -315,6 +317,7 @@ pub fn router_with_shutdown(
         .route("/api/v1/queue/{id}/dispatch", post(queue::dispatch))
         .route("/api/v1/printers", get(printers))
         .route("/api/v1/printers/{id}/check", get(checklist))
+        .route("/api/v1/statistics", get(statistics_routes::stats))
         .route("/api/v1/history", get(history))
         .route("/api/v1/history/summary", get(history_summary))
         .route(
@@ -459,6 +462,9 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
             Some(response) => response,
             None => next.run(request).await,
         };
+    }
+    if request.uri().path() == "/api/v1/statistics" {
+        return next.run(request).await;
     }
     let unreadable = if stop_needs(&request) {
         prepare_for_stop(app).await.err()

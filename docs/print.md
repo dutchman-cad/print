@@ -1016,7 +1016,7 @@ programs and Cura files are if the file can be read as TOML.
 the same array as `GET /api/v1/printers`. The CLI calls the backend directly; no server is needed.
 
 JSON output has exactly one document on stdout, including failures. This applies to
-`printers`, `profiles`, `find`, `history` (including `--summary`), `check`, `fingerprint`, and every
+`printers`, `profiles`, `find`, `history` (including `--summary`), `stats`, `check`, `fingerprint`, and every
 `queue` subcommand with `--json`, and always to `print`, `status`, `cancel`, `stop`, `pause`, and
 `resume`. Successful responses retain their command-specific fields. Failures return
 a JSON object with a required `error` string and optional `sent` boolean, whose only
@@ -4006,7 +4006,7 @@ and displayed status messages use the same 64 KiB budget as JSON errors, reservi
 characters become spaces, except newlines in multiline messages. Short plain messages
 are unchanged. Validation
 performed after argument parsing also returns 1. Commands that do not load a
-config (`init`, `find`, `queue`, and `service-file`) cannot fail because the global config file is missing.
+config (`init`, `find`, `queue`, `stats`, and `service-file`) cannot fail because the global config file is missing.
 Not every class applies to every command: for example, `init` contacts no
 printer unless you ask it to read a Bambu certificate, and a network search that fails during
 `init` is not an error.
@@ -4018,3 +4018,47 @@ successfully prepares without starting. A noninteractive action requiring
 confirmation fails with 1. `serve` returns 0 on a graceful shutdown and 1 if it
 cannot start or stops with an error. These codes describe the CLI, not HTTP status
 codes or job outcomes in the API.
+
+
+## Statistics
+
+The `stats` command, with optional `--since` and `--until` (RFC 3339 times) and `--by` (`printer`,
+`material`, `file`, `weekday` or `month`), for example `dutchman-print stats --by material`, reads local history without loading printer configuration or connecting to a
+printer. Select the service's data folder with `--data-dir`. Text is the default; `--json` returns
+one report and `--csv` writes RFC 4180 rows with CRLF, quoting and the history export's spreadsheet
+formula guards. CSV includes group totals and a TOTAL row; JSON and text also include findings,
+weekly utilization, estimate factors and coverage notes. Dates select terminal observations in
+`[since, until)`; groups and weeks use UTC, regardless of local clock changes.
+
+`stats --week` summarizes the last complete Monday-to-Monday UTC week, as plain text suitable
+for mail or a post. It cannot be combined with `--since` or `--until`; it also accepts `--json`,
+`--csv` and `--by`. Print never sends mail or posts this text itself.
+
+Counts exclude bed acknowledgements. Success is done divided by all terminal records, with
+unknown outcomes separately counted and included in the denominator. Hours and durations include
+pauses; average and longest time use only known durations. Estimated weight counts only successful
+prints with positive, finite estimated grams. It is not measured consumption. Missing estimates
+stay unknown. Real-minus-estimated time compares successful prints with both durations known.
+Busy time unions overlapping start/end intervals per printer, clips them to the requested period,
+and divides by that period's overlap with each week. No interval means no utilization row.
+
+Material groups use the saved filament preset label. Filament chemistry for old history, arbitrary
+backend failure text, and slicer identity for already sliced inputs are not supported yet. Missing
+facts appear as unknown. Only exact approved reason messages are saved; no cause is guessed from
+an outcome or a filename. File comparisons match input basenames, which do not prove equal bytes.
+Success drops compare the last 14 days with the preceding 14 days and include both sets of counts;
+there is no minimum sample count or claim of statistical significance.
+
+Statistics cover only the retained 10,000 history records, including for unfiltered totals.
+Text and JSON notes say the date of the earliest retained terminal observation; CSV
+repeats it in a `retained_since` column in each row. This is the available history's boundary,
+not a promise that every print since that time was recorded. With no terminal records, there is
+no coverage date and the CSV cells are empty. Date filters do not restore removed records.
+Stop and Cancel never wait for statistics calculations.
+There are at most 4,096 distinct groups plus an overflow group per dimension. Diagnostic groups
+beyond 4,096 are omitted. The pure calculator accepts at most 100,000 records; recorded durations
+above 366 days are treated as unknown and interval expansion is limited to 1,000,000 pieces.
+
+After at least ten successful prints with known times and a saved slicer label, the statistics
+report gives the printer/slicer pair's median real/estimated factor, capped to 0.25–4.
+This is advice within statistics only; ordinary job and estimate output stays unchanged.

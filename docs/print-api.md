@@ -19,6 +19,7 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `GET /farm` | No body | The same page as `/` |
 | `GET /farm.js` | No body | 200, the farm page's script |
 | `GET /farm.css` | No body | 200, the farm page's style sheet |
+| `GET /api/v1/statistics` | Optional since, until (RFC 3339), by (printer, material, file, weekday, month) | 200, statistics report; read-only local data |
 | `GET /api/v1/history` | Optional `printer`, `outcome`, `since`, `limit`, and `format` (`json` or `csv`) query fields | 200, array of history records, newest first; `text/csv` with `format=csv` |
 | `GET /api/v1/history/summary` | Optional `printer` and `since` query fields | 200, per-printer and total job counts, rates, and print times |
 | `GET /api/v1/printers` | No body | 200, array of printer objects |
@@ -739,6 +740,7 @@ For example, plain-text `history` output for two unresolved records is:
 | `ended_at` | string | UTC RFC 3339 terminal observation or bed acknowledgement time |
 | `duration_seconds` | nonnegative integer or null | Wall-clock duration, including pauses; null without a start |
 | `estimate` | object or null | Preparation estimate fields from Job JSON; null for bed clearance |
+| `statistics` | object | Optional material, slicer and reason labels for statistics; absent on old records |
 
 `stopped` distinguishes printer Stop of tracked work from job Cancel; Job JSON remains
 `cancelled`. A concurrent CLI Stop saves a best-effort receipt independently of the
@@ -1195,6 +1197,10 @@ does not say so, it adds “Nothing happened at the printer.”
 
 | Message or template | What it tells you |
 |---|---|
+| Statistics input is too large or has invalid dates. Use a narrower period or repair the saved history. | Check `sent` |
+| Statistics since must be before until. Choose an increasing period. | Check `sent` |
+| Cannot calculate statistics. Try again with a narrower period. | Check `sent` |
+| Cannot write statistics output. Check the output destination. | Check `sent` |
 | A plate can only be chosen for an already sliced 3MF on a Bambu printer. Leave out the plate number. | Check `sent` |
 | Bambu connection unavailable before the command was sent. Read fresh status and confirm again. | Nothing was sent |
 | Bambu control is disabled. Set lan_control = true only after confirming LAN/Developer Mode allows control. | Nothing was sent |
@@ -2084,3 +2090,33 @@ failure. [Exit codes](print.md#exit-codes) defines process status codes.
 See [Service shutdown](print.md#service-shutdown) for the shutdown deadline,
 pending requests, history writes, reconciliation after restart, and service-manager
 settings that allow at least ten seconds before forced termination.
+
+
+## Farm statistics
+
+`GET /api/v1/statistics` reads local state without polling a printer. The schema is additive in v1.
+Dates, grouping and coverage match [stats](print.md#statistics). No request changes a machine.
+It uses the same authentication and origin rules as history. Unsupported group names or malformed
+query types return 400. Invalid ranges return 409; storage failures return 500. Unknown query keys
+are ignored. History statistics metadata contains optional `material` (filament preset label),
+`slicer` (public kind), and `reason` (approved exact reason); missing labels are unknown. Arbitrary
+backend detail is not copied. History CSV columns are unchanged; JSON gains only optional fields.
+
+| Report field | Type | Meaning |
+|---|---|---|
+| `by` | string | Group dimension |
+| `since` | string or null | Inclusive end-time lower bound |
+| `until` | string or null | Exclusive end-time upper bound |
+| `totals` | object | Count, done, failed, stopped, cancelled, unknown; timed, seconds, hours, success_rate, average_seconds, longest_seconds, estimated_weight_g, weight_samples, time_comparisons, real_minus_estimated_seconds |
+| `groups` | array | Each has key and totals; deterministic key order |
+| `busy_weeks` | array | printer, week (Monday UTC date), busy_seconds (interval union), observed_seconds (clipped week duration), share (0–1); retained history only |
+| `findings` | object | reasons (outcome, reason, count, decreasing frequency); files (file, printers with key/totals); drops (printer, recent/previous totals for adjacent 14-day periods); retained history only |
+| `estimates` | array | printer, slicer, samples, factor (median of successful real/estimated ratios, at least ten, capped 0.25–4); retained history only |
+| `notes` | string array | Coverage including the earliest retained terminal observation in UTC RFC 3339 when known, missing facts and group limits |
+
+Success is done/count, including unknown outcomes in count, and null when count is zero.
+Average, longest and weight are null without samples. Time differences are signed sums over
+successful paired samples. Weight is estimated grams for successful prints, not consumption.
+All totals, groups and comparisons cover retained history only. Removed records are not counted.
+The coverage note describes the available history's boundary, not complete coverage since that date.
+Stop and Cancel never wait for statistics reads or calculations.

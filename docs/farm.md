@@ -571,3 +571,24 @@ Angle brackets stand for names, ids, or numbers.
 | `<action> was sent. Cannot keep the job files. Check the private data folder and the printer's status.` | Check the printer before any further action; free disk space and check data folder permissions; never retry Start automatically. |
 | `Cannot write print history. Check the private data folder; printer actions are unaffected.` | Free disk space and check data folder permissions; Stop remains available. |
 | `Another CLI command is using simulated jobs. Wait for it to finish.` | Run the command again when the other one has finished. A `.lock` file left by a crash blocks nothing. |
+
+
+## Numbers about your farm
+
+Use the same `--data-dir` as the service:
+
+```sh
+dutchman-print --data-dir ./farm-data stats
+dutchman-print --data-dir ./farm-data stats --by material --json
+dutchman-print --data-dir ./farm-data stats --by file --csv
+dutchman-print --data-dir ./farm-data stats --week
+```
+
+The weekly text is ready to include in mail or a post. It gives counts, separate unknown outcomes,
+recorded hours, estimated weight and coverage, busy time, frequent recorded failure/Stop reasons,
+files with different outcomes across printers, and 14-day success-rate changes with their counts.
+It reports observations, with no diagnosis. Basenames do not establish equal file contents.
+All calendar boundaries are UTC. Counts and comparisons cover only the retained 10,000 history
+records. Reports say the date of the earliest retained terminal observation; missing material,
+slicer and reason labels stay unknown. See [Statistics](print.md#statistics) for denominators,
+limits, missing data and median estimate advice.

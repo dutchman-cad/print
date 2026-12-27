@@ -277,6 +277,10 @@ impl From<&Job> for JobSummary {
 
 /// Errors must be safe to show to callers, without credentials or backend addresses.
 pub trait Backend: Send + Sync {
+    /// Public slicer kind for statistical advice; no paths or credentials.
+    fn statistics_slicer(&self, _printer: &str) -> Option<String> {
+        None
+    }
     /// Conservative farm compatibility: backend kind and configured slicing presets.
     fn queue_profile(&self, _printer: &str) -> Option<(String, Options)> {
         None

@@ -65,6 +65,8 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Show local print statistics without contacting printers.
+    Stats(dutchman_print::statistics::Flags),
     /// List persistent finished-job and bed-clear history.
     History {
         #[command(flatten)]
@@ -387,7 +389,7 @@ fn json_requested(raw: &[std::ffi::OsString]) -> bool {
         return match value.to_str() {
             Some("print" | "status" | "cancel" | "stop" | "pause" | "resume") => true,
             Some(
-                "check" | "config-check" | "find" | "history" | "printers" | "profiles"
+                "check" | "config-check" | "find" | "history" | "stats" | "printers" | "profiles"
                 | "fingerprint" | "queue",
             ) => values.any(|v| v == "--json"),
             _ => false,
@@ -458,6 +460,12 @@ async fn run(args: Args) -> Result<(), CliError> {
     let data_dir = args
         .data_dir
         .unwrap_or_else(|| std::env::temp_dir().join("dutchman-print"));
+    if let Command::Stats(flags) = &args.command {
+        dutchman_serve::prepare_data_dir(&data_dir).map_err(|_| data_dir_refusal(&data_dir))?;
+        return dutchman_print::statistics::run(&data_dir, flags)
+            .await
+            .map_err(Into::into);
+    }
     if let Command::ServiceFile(flags) = &args.command {
         return dutchman_print::service_file::run(flags, &path, &data_dir).map_err(Into::into);
     }
@@ -819,6 +827,7 @@ async fn command(
     let confirmations = dutchman_print::confirmation::Confirmations::new(None);
     let result: Result<(), dutchman_print::backend::Error> = async {
         match command {
+            Command::Stats(_) => {},
             Command::Check { .. } => Err(dutchman_print::backend::Error::Refused("Run check through its read-only entry point.".into()))?,
             Command::History { filter, json, summary, csv } => {
                 filter.validate().map_err(dutchman_print::backend::Error::Refused)?;

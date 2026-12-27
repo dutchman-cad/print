@@ -326,6 +326,9 @@ impl Backend for Simulated {
     fn queue_setup(&self, printer: &str) -> Option<String> {
         self.slicers.get(printer)?.setup()
     }
+    fn statistics_slicer(&self, printer: &str) -> Option<String> {
+        self.slicers.get(printer).map(|s| s.statistics_kind())
+    }
     fn queue_profile(&self, printer: &str) -> Option<(String, Options)> {
         let p = self.printers.iter().find(|p| p.id == printer)?;
         Some((

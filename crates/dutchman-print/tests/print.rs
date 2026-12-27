@@ -3238,6 +3238,37 @@ async fn fail_after_seconds_ends_the_job_as_failed_and_records_it() {
 }
 
 #[tokio::test]
+async fn new_history_keeps_the_filament_preset_and_reason_for_statistics() {
+    let dir = tempfile::tempdir().unwrap();
+    let extra = "fail_after_seconds = 20\nfilament_profile = \"Synthetic PLA\"\n";
+    let (app, clock) = scenario_app(dir.path(), extra);
+    let job = ready(&app).await;
+    let id = job["id"].as_str().unwrap();
+    let token = dutchman_print::new_job_id().unwrap().repeat(2);
+    let request = confirmed(&app, &format!("/api/v1/jobs/{id}/start"), &token).await;
+    accepted(&app, request, 200).await;
+    clock.advance(20);
+    let failed = accepted(&app, get(&format!("/api/v1/jobs/{id}")), 200).await;
+    assert_eq!(failed["state"], "failed");
+    // The preset chosen with the upload counts, not the printer's own one.
+    let rows = accepted(&app, get("/api/v1/history?outcome=failed"), 200).await;
+    assert_eq!(rows[0]["statistics"]["material"], "PLA");
+    assert_eq!(
+        rows[0]["statistics"]["reason"],
+        "The simulated printer failed the job."
+    );
+    // No slicer ran, so none is claimed.
+    assert!(rows[0]["statistics"]["slicer"].is_null());
+    let report = accepted(&app, get("/api/v1/statistics?by=material"), 200).await;
+    assert_eq!(report["groups"][0]["key"], "PLA");
+    assert_eq!(report["groups"][0]["totals"]["failed"], 1);
+    assert_eq!(
+        report["findings"]["reasons"][0]["reason"],
+        "The simulated printer failed the job."
+    );
+}
+
+#[tokio::test]
 async fn bed_sensor_scenario_needs_no_acknowledgement() {
     let dir = tempfile::tempdir().unwrap();
     let (app, clock) = scenario_app(dir.path(), "bed_sensor = true\n");

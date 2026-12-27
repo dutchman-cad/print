@@ -11,6 +11,8 @@ const MAX_LINE: usize = 3072;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Record {
+    #[serde(default, skip_serializing_if = "crate::statistics::Metadata::is_empty")]
+    pub statistics: crate::statistics::Metadata,
     pub printer: String,
     pub printer_kind: String,
     pub job_id: Option<String>,
@@ -105,7 +107,7 @@ fn storage_error(_: impl std::fmt::Display) -> Error {
 }
 // OS-held locks disappear when a process exits, including after a crash. Keep the
 // lock file itself: removing it would let two processes lock different inodes.
-async fn lock(root: &Path) -> Result<std::fs::File, Error> {
+pub(crate) async fn lock(root: &Path) -> Result<std::fs::File, Error> {
     let path = root.join("history.lock");
     for _ in 0..100 {
         let mut options = std::fs::OpenOptions::new();
@@ -685,6 +687,7 @@ url = "http://127.0.0.1/?token=private-token"
     }
     fn record(id: usize) -> Record {
         Record {
+            statistics: Default::default(),
             printer: if id.is_multiple_of(2) { "a" } else { "b" }.into(),
             printer_kind: "simulated".into(),
             job_id: Some(id.to_string()),

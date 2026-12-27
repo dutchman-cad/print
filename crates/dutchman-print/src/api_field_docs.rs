@@ -74,6 +74,11 @@ fn job() -> crate::backend::Job {
 
 fn record() -> crate::history::Record {
     crate::history::Record {
+        statistics: crate::statistics::Metadata {
+            material: Some("synthetic".into()),
+            slicer: Some("synthetic".into()),
+            reason: Some("synthetic".into()),
+        },
         printer: "synthetic".into(),
         printer_kind: "synthetic".into(),
         job_id: Some("synthetic".into()),
