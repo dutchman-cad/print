@@ -10,6 +10,22 @@ Version 1 routes begin with `/api/v1`. Within v1, fields may only be added; new 
 Existing fields, types, meanings, and routes remain compatible. Clients ignore unknown
 response fields. Breaking changes require a new path version such as `/api/v2`.
 
+## Start for programmers
+
+Use [openapi.json](openapi.json) (OpenAPI 3.1) for route, parameter, body and response
+schemas, including implicit HEAD routes (slicer paths refuse HEAD with 404). Start with the [clients and examples](../clients/README.md),
+which explain Stop first. Read the printer list, prepare bytes, then show a fresh
+confirmation's entire summary before each action. Bed clearance and Start each need
+their own review and approval. An uncertain result never authorizes a retry.
+
+Within `/api/v1`, response fields and optional request fields may be added; ignore
+unknown response fields and do not parse message text. Existing field types, meanings
+and routes remain compatible. Required request fields and other breaking changes
+need a new path version. Job ids are opaque and may expire; encode each path segment.
+The description records this version's contract, not live backend capabilities; read
+`controls` and fresh status. Tests compare route tables and simulated replies with
+the description; unobserved optional hardware fields still need hardware verification.
+
 ## Routes
 
 | Method and path | Request | Success |

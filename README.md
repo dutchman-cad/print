@@ -23,6 +23,8 @@ Not released yet. Tested against simulated printers.
 - Give wall screens and helpers [view, queue, or operate access](docs/print.md#who-may-do-what),
   optionally limited to selected printers.
 
+- Integrate with a [machine-readable OpenAPI description](docs/openapi.json),
+  [Python and JavaScript clients and six examples](clients/README.md); simulated-service tests check their contracts.
 - Prepare and estimate jobs from 3MF or STL files with separately installed slicers, or print
   [files that are already sliced](docs/print.md#already-sliced-files).
 - See the [filament slots](docs/print.md#filament-slots) a printer reports, such as AMS trays.
