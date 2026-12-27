@@ -1024,9 +1024,13 @@ mod state_parser_tests {
 }
 
 #[cfg(test)]
+#[path = "queue_matching_tests.rs"]
+mod matching_tests;
+
+#[cfg(test)]
 mod coverage_tests {
     use super::*;
-    fn entry(job: &str) -> Entry {
+    pub(super) fn entry(job: &str) -> Entry {
         Entry {
             id: "a".repeat(32),
             job: job.into(),
