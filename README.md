@@ -156,3 +156,7 @@ The SolidCraft plugin lives in [dutchman-cad/plugins](https://github.com/dutchma
 ## Licence
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
+
+| File tools | Command |
+|---|---|
+| Inspect sliced file metadata, linear movement and warnings without a printer | `dutchman-print inspect FILE` (`--json`, `--layers`, or two files to compare) |

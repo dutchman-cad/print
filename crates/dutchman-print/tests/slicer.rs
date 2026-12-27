@@ -19,6 +19,7 @@ fn config(dir: &Path, kind: &str) -> Config {
 }
 fn printer() -> Printer {
     Printer {
+        file_setup: Default::default(),
         id: "demo".into(),
         name: "Demo".into(),
         model: "Example".into(),

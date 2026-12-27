@@ -785,6 +785,10 @@ type Range = (f64, f64);
 impl Arc {
     /// The X and Y ranges of the arc, not only of its ends.
     fn covers(&self, from: (f64, f64), to: (f64, f64)) -> Result<(Range, Range), Unread> {
+        self.measure(from, to).map(|(x, y, _)| (x, y))
+    }
+
+    fn measure(&self, from: (f64, f64), to: (f64, f64)) -> Result<(Range, Range, f64), Unread> {
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
         let chord = dx.hypot(dy);
         let center = match (self.center, self.radius) {
@@ -843,8 +847,40 @@ impl Arc {
                 *limit = if angle.sin().abs() < 0.5 { x } else { y };
             }
         }
-        Ok((across, up))
+        Ok((across, up, radius * sweep))
     }
+}
+
+/// The same XY arc geometry used for preparation, with helical Z distance.
+pub(crate) fn arc_motion(
+    from: [f64; 3],
+    to: [f64; 3],
+    clockwise: bool,
+    center: (Option<f64>, Option<f64>),
+    radius: Option<f64>,
+) -> Option<(f64, [f64; 3], [f64; 3])> {
+    let [x0, y0, z0] = from;
+    let [x1, y1, z1] = to;
+    // Only a remark for the reader: preparation accepts such an arc and takes the larger radius.
+    if radius.is_none() {
+        let (x, y) = (x0 + center.0.unwrap_or(0.0), y0 + center.1.unwrap_or(0.0));
+        if ((x0 - x).hypot(y0 - y) - (x1 - x).hypot(y1 - y)).abs() > 0.01 {
+            return None;
+        }
+    }
+    let (x, y, length) = Arc {
+        clockwise,
+        center,
+        radius,
+        turns: false,
+    }
+    .measure((x0, y0), (x1, y1))
+    .ok()?;
+    Some((
+        length.hypot(z1 - z0),
+        [x.0, y.0, z0.min(z1)],
+        [x.1, y.1, z0.max(z1)],
+    ))
 }
 
 #[cfg(test)]

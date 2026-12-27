@@ -1,6 +1,6 @@
 //! Bounded 3MF, STL and G-code checks before job preparation.
 
-mod bgcode;
+pub(crate) mod bgcode;
 mod comments;
 mod gcode;
 mod stl;

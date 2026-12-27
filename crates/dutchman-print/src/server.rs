@@ -288,6 +288,10 @@ pub fn router_with_shutdown(
         spawn_initialize(&app);
     }
     let router = Router::new()
+        .route(
+            "/api/v1/inspect",
+            post(crate::inspect::api::inspect).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
+        )
         .route("/healthz", get(health))
         .route("/", get(crate::farm_page::page))
         .route("/farm", get(crate::farm_page::page))

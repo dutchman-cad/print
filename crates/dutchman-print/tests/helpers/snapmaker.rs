@@ -115,6 +115,7 @@ impl Fake2 {
             id: "test".into(),
             name: "Test Snapmaker 2.0".into(),
             model: "Synthetic Snapmaker 2.0".into(),
+            file_setup: Default::default(),
             ..Default::default()
         }
     }
@@ -317,6 +318,7 @@ impl FakeJ1 {
             id: "test".into(),
             name: "Test Snapmaker J1".into(),
             model: "Synthetic Snapmaker J1".into(),
+            file_setup: Default::default(),
             ..Default::default()
         }
     }

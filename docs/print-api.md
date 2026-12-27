@@ -1195,6 +1195,10 @@ does not say so, it adds “Nothing happened at the printer.”
 
 | Message or template | What it tells you |
 |---|---|
+| A plate can only be chosen for a sliced 3MF. Leave out --plate. | Nothing was sent |
+| The sliced 3MF repeats a plate. Export it again. | Nothing was sent |
+| Printer is not configured. Choose an id from the configuration file. | Nothing was sent |
+| Printer {id} has invalid file_setup settings. Set a positive nozzle diameter up to 10 mm, up to 64 plain filament types, and a plain firmware flavor; nozzle_diameter settings must agree. | Nothing was sent |
 | A plate can only be chosen for an already sliced 3MF on a Bambu printer. Leave out the plate number. | Check `sent` |
 | Bambu connection unavailable before the command was sent. Read fresh status and confirm again. | Nothing was sent |
 | Bambu control is disabled. Set lan_control = true only after confirming LAN/Developer Mode allows control. | Nothing was sent |
@@ -1454,9 +1458,11 @@ does not say so, it adds “Nothing happened at the printer.”
 | Use the staged .gcode.3mf basename for cleanup. | Check `sent` |
 | Waiting for a Snapmaker SACP reply. | Check `sent` |
 | Waiting for approval. Tap Confirm on the Snapmaker touchscreen to allow this connection. | Check `sent` |
+| The inspection limit was reached. Export a smaller file and try again. | Nothing was sent |
 | Send this request with Content-Type: application/json, or without a body. | Nothing was sent |
 | Use this computer's IP address or its own name, set DUTCHMAN_PRINT_PASSWORD, or start the service with --public-origin for this address. | Nothing was sent |
 | Waiting for fresh Elegoo status. | Check `sent` |
+
 
 <!-- not-sent-boundaries
 backend.rs 200f84ed7cd594697b5a19fe67e86784c60129abe1dd82551508ab075bd32b52
@@ -2084,3 +2090,114 @@ failure. [Exit codes](print.md#exit-codes) defines process status codes.
 See [Service shutdown](print.md#service-shutdown) for the shutdown deadline,
 pending requests, history writes, reconciliation after restart, and service-manager
 settings that allow at least ten seconds before forced termination.
+
+### Read-only file inspection
+
+| Route | Request | Response |
+|---|---|---|
+| `POST /api/v1/inspect` | Raw UTF-8 text G-code, at most 8 MiB; no multipart | 200 inspection report; 413 body too large; 422 unreadable or over inspection limits; 503 inspection busy |
+
+This route needs no printer, creates no job, persists nothing and sends no machine
+commands. A separate single-worker admission limit rejects concurrent inspections
+without queuing them. Parsing runs on a blocking worker. Request body buffering
+is capped at 8 MiB. Line, warning and metadata limits match command-line
+inspection. Binary and archive requests are not supported yet on this route.
+The additive report fields are `settings`, `plates`, `preview_present`, `lines`,
+`layer_count`, `extruded_min`, `extruded_max`, `highest_speed_mm_s`, `acceleration`,
+`travel_mm`, `extrusion_mm`, `estimated_motion_seconds`, `events`, `warnings`,
+`start_commands`, `end_commands` and `limitations`. Events contain line, layer,
+estimated motion seconds and command; warnings contain the first line, the count of lines and the message.
+Bounds are null until positive extrusion is observed. Estimates do not establish
+printer readiness, measured temperature, or permission to start.
+
+### Inspection report fields
+
+Command-line JSON and `POST /api/v1/inspect` use the same report. The HTTP route
+accepts text only and has no printer or plate selection. Optional fields are
+omitted when unknown. Command-line `--for` only reads the selected configuration;
+it neither reads printer status nor creates a job or a confirmation.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `settings` | object | Raw slicer comments and, for a 3MF, missing values from project settings; `selected_plate` names the chosen plate |
+| `plates` | string array | Available sliced plate entry paths; empty for plain or binary G-code |
+| `preview_present` | boolean | Whether a preview was declared or decoded |
+| `lines` | integer | Number of G-code lines read |
+| `layer_count` | integer | Layer markers encountered |
+| `extruded_min`, `extruded_max` | array or null | XYZ bounds of positive extrusion, including supported arc bulges |
+| `highest_speed_mm_s` | number | Highest declared feed rate in mm/s |
+| `acceleration` | number or null | Last acceleration setting |
+| `travel_mm` | number | Distance without positive extrusion, including supported arcs |
+| `distance_mm` | number | Total modeled linear and arc distance, including extruding moves |
+| `extrusion_mm` | number | Positive filament E changes, including arcs |
+| `estimated_motion_seconds` | number | Modeled distance divided by feed rate; excludes unsupported moves, acceleration, heating and pauses |
+| `events` | object array | `line`, `layer`, elapsed motion `seconds`, and `command` for pauses and tool changes |
+| `warnings` | object array | First `line`, occurrence `count`, and `message` |
+| `start_commands`, `end_commands` | string array | First and last 16 command lines |
+| `limitations` | string array | Limits on interpretation, including that inspection is not permission to print |
+| `summary` | object | Optional normalized metadata declared by the file; fields below |
+| `compatibility` | object | Optional offline comparison from command-line `--for`; fields below |
+
+### Inspection summary fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `slicer` | string | Optional declared slicer name |
+| `slicer_version` | string | Optional version from the generator declaration |
+| `materials` | object array | Optional per-material entries with `material`, optional `length_mm`, and optional `weight_g`; a total for several materials is not apportioned |
+| `layer_height_mm` | number | Optional declared layer height |
+| `first_layer_height_mm` | number | Optional declared numeric first-layer height; percentage values remain in `settings` |
+| `objects` | string array | Optional declared object names, at most 64 |
+| `slicer_seconds` | integer | Optional slicer time, independent of `estimated_motion_seconds` |
+
+### Inspection compatibility fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `printer` | string | Configured printer id |
+| `checks` | object array | Build volume, nozzle diameter, filament count, material, firmware flavor and file kind checks |
+| `checks[].point` | string | What is compared |
+| `checks[].status` | string | `fits`, `doesn't fit`, or `unknown`; never authorizes printing |
+| `checks[].line` | integer | Optional conflicting or observed G-code line; container and project-setting checks have no G-code line |
+| `checks[].detail` | string | Explanation, configuration advice, or how to export the missing file setting |
+
+Build-volume and file-kind checks reuse preparation checks. Optional configured
+`printers.file_setup` facts are only for this comparison and change nothing in preparation.
+Missing facts never bypass existing preparation, live tooling or Start checks.
+A later matching setting cannot hide an earlier conflicting setting.
+See [inspection in the guide](print.md#look-into-a-print-file) for configuration,
+plate selection, arc support, caps, and the plain-text equivalents.
+
+### Inspection comparison fields
+
+Two-file command-line comparisons use the same content in text and JSON:
+
+| Field | Type | Meaning |
+|---|---|---|
+| report field names | object | Existing changed report fields, each with `a` and `b`; lists or maps over 20 items are capped and gain `a_count`/`a_omitted` or `b_count`/`b_omitted` |
+| `changes` | object array | Up to 20 differing facts, each with `setting` (for example `settings.layer_height`), `a`, and `b` |
+| `count` | integer | Total differing facts |
+| `omitted` | integer | Differences left out after the first 20 |
+| `changes[].a`, `changes[].b` | any | File values, or null when absent; lists longer than 20 use an object with `items`, `count`, and `omitted` |
+
+Inspection sends no machine action, including on refusal. Its refusal inventory:
+
+| Message | Next step |
+|---|---|
+| The inspection limit was reached. Export a smaller file and try again. | Reduce the input or its metadata, warnings or events |
+| Inspection took too long. Export a smaller file and try again. | Reduce the input; scanning checks a 120-second deadline every 10,000 lines |
+| Inspection is busy. Try again later. | Retry after the current inspection finishes |
+| Inspection failed. Try a smaller file. | Reduce the input and retry |
+| The print file is empty. Export it again. | Supply a nonempty export |
+| Inch units are not supported yet. Export in millimeters. | Export millimeter G-code |
+| The G-code is not UTF-8 text. Export the file again. | Export plain UTF-8 G-code |
+| Cannot read a command. Export the file again. | Export plain UTF-8 G-code |
+| Cannot read the print file. Check the file and try again. | Check the input |
+| Cannot open the print file. Check its path and permissions. | Correct the path or permissions |
+| Cannot read the file size. | Check the file permissions |
+| Cannot read binary G-code. | Export the binary file again |
+| Cannot read the 3MF archive. Export it again. | Export the archive again |
+| Cannot read a 3MF entry. | Export the archive again |
+| No sliced plate found. | Export a sliced plate |
+| Cannot read the sliced plate. | Export the archive again |
+| Use a .gcode, .bgcode or sliced .3mf file. | Choose one of those formats |

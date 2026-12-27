@@ -183,7 +183,7 @@ pub(crate) fn sliced_plates(path: &Path) -> Result<std::collections::BTreeSet<u3
     Ok(plates)
 }
 
-fn plate_number(name: &str) -> Option<u32> {
+pub(crate) fn plate_number(name: &str) -> Option<u32> {
     let digits = name
         .strip_prefix("Metadata/plate_")?
         .strip_suffix(".gcode")?;
@@ -323,7 +323,7 @@ fn numbers(text: &str) -> Option<f64> {
     }
     total.is_finite().then_some(total)
 }
-fn time(text: &str) -> Option<u64> {
+pub(crate) fn time(text: &str) -> Option<u64> {
     let mut total = 0u64;
     let mut digits = String::new();
     let mut any = false;

@@ -79,6 +79,7 @@ async fn read(kind: &str, partial: bool) {
     // Aborting this owner also drops its JoinSet and every retained socket.
     let _server = synthetic_server::Task(server);
     let mut p = Printer {
+        file_setup: Default::default(),
         kind: Some(kind.into()),
         id: "test".into(),
         name: "Test".into(),
@@ -277,6 +278,7 @@ async fn command(kind: &str, partial: bool, disconnect: bool) {
     });
     let _server = synthetic_server::Task(server);
     let p = Printer {
+        file_setup: Default::default(),
         kind: Some(kind.into()),
         id: "test".into(),
         name: "Test".into(),
@@ -393,6 +395,7 @@ async fn mqtt_command(partial: bool) {
     let fake = mqtt::Fake::new().await;
     *fake.stall_reply.lock().await = Some(partial);
     let p = Printer {
+        file_setup: Default::default(),
         kind: Some("bambu".into()),
         id: "test".into(),
         host: Some("127.0.0.1".into()),

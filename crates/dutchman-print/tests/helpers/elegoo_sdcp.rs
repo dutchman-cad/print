@@ -179,6 +179,7 @@ impl Fake {
             id: "test".into(),
             name: "Test SDCP".into(),
             model: "Synthetic SDCP".into(),
+            file_setup: Default::default(),
             ..Default::default()
         }
     }
