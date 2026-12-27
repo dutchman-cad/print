@@ -122,7 +122,10 @@ pub(crate) async fn archive(root: &Path, record: &Record) -> Result<(), Error> {
     let mut saved = load(root).await?;
     let mut canonical = record.clone();
     crate::safety::reconcile_stop_receipts(root, std::slice::from_mut(&mut canonical)).await;
-    let record = &canonical;
+    accumulate(&mut saved, &canonical)?;
+    save(root, &saved).await
+}
+fn accumulate(saved: &mut Saved, record: &Record) -> Result<(), Error> {
     let token = digest(record)?;
     if saved.last.as_ref() == Some(&token) {
         // A receipt can correct the terminal outcome between checkpoint and retry.
@@ -145,7 +148,6 @@ pub(crate) async fn archive(root: &Path, record: &Record) -> Result<(), Error> {
                 }
             }
             saved.last_outcome = Some("stopped".into());
-            save(root, &saved).await?;
         }
         return Ok(());
     }
@@ -164,7 +166,7 @@ pub(crate) async fn archive(root: &Path, record: &Record) -> Result<(), Error> {
     }
     saved.last = Some(token);
     saved.last_outcome = Some(record.outcome.clone());
-    save(root, &saved).await
+    Ok(())
 }
 /// Resume a byte- or count-based rotation after its last successful checkpoint.
 /// The journal can still contain several already archived rows after an interrupted write.
@@ -173,13 +175,20 @@ pub(crate) async fn archive_prefix(
     records: &[Record],
     count: usize,
 ) -> Result<(), Error> {
-    let saved = load(root).await?;
-    let start = checkpoint_position(&saved, records)?.unwrap_or(0);
-    for record in records.iter().take(count).skip(start) {
-        archive(root, record).await?;
+    if records.len() > MAX_RECORDS {
+        return Err(storage_error());
     }
-    Ok(())
+    let mut saved = load(root).await?;
+    let start = checkpoint_position(&saved, records)?.unwrap_or(0);
+    let mut evicted: Vec<_> = records.iter().take(count).skip(start).cloned().collect();
+    crate::safety::reconcile_stop_receipts(root, &mut evicted).await;
+    for record in &evicted {
+        accumulate(&mut saved, record)?;
+    }
+    // One bounded checkpoint for the entire prefix, before history replaces the journal.
+    save(root, &saved).await
 }
+
 fn checkpoint_position(saved: &Saved, records: &[Record]) -> Result<Option<usize>, Error> {
     let Some(last) = &saved.last else {
         return Ok(None);
