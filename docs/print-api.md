@@ -1561,73 +1561,74 @@ Forecast refusals always leave the machines alone:
 These refusals leave machine controls available. Earlier copies may already be queued; read
 project show and the ordinary queue after an interrupted request. Preparation never Starts.
 
-| Message or template | What to do next |
-|---|---|
-| Cannot write the project report. Check the output destination and read project show before queueing again. | Nothing was sent |
-| printer: choose any or a printer ID of 1 to 64 ASCII letters, digits, hyphens or underscores. | Nothing was sent |
-| {name}: use 1 to 256 bytes of plain text. | Nothing was sent |
-| Part {part}: {e} | Nothing was sent |
-| A 3MF has too many entries. Export a smaller file. | Nothing was sent |
-| Another project operation is in progress. Try again after it finishes. | Nothing was sent |
-| Cannot create project.toml. Check access and choose a folder without that file. | Nothing was sent |
-| Cannot encode the project file. | Nothing was sent |
-| Cannot encode the project report. | Nothing was sent |
-| Cannot inspect the file. Check access. | Nothing was sent |
-| Cannot read a 3MF archive. Check the model files. | Nothing was sent |
-| Cannot read a 3MF entry. Export the file again. | Nothing was sent |
-| Cannot read a folder entry. Check access. | Nothing was sent |
-| Cannot read or save this project. Check the projects folder and restore a valid backup; printer controls are unaffected. | Nothing was sent |
-| Cannot read the file. Restore it and check access. | Nothing was sent |
-| Cannot read the model folder. Check access. | Nothing was sent |
-| Cannot read this TOML entry. Check its spelling and value type. | Nothing was sent |
-| Cannot resolve the project folder. | Nothing was sent |
-| Check the project file and try again. | Nothing was sent |
-| Choose a .3mf, .stl, .gcode, or .bgcode file. | Nothing was sent |
-| Choose a named model file. | Nothing was sent |
-| Choose a part number from project show. | Nothing was sent |
-| Choose a project command from project --help. | Nothing was sent |
-| Choose a project file in a folder. | Nothing was sent |
-| Choose a regular file, not a link or device. | Nothing was sent |
-| Choose a valid part number; count needs one part and must be from 1 to 100. | Nothing was sent |
-| No configured printer can prepare this part. Configure a printer and try again. | Nothing was sent |
-| No supported models were found. Add model files to the folder. | Nothing was sent |
-| Part {part} changed. Read project show, review its old-version prints, then approve the current hash before queueing. | Nothing was sent |
-| Project check found problems. Fix the listed lines and check again. | Nothing was sent |
-| Project files exceed 2 GiB. Split this project into smaller projects. | Nothing was sent |
-| Queue at most 100 copies per request and 5000 tracked jobs per project. Choose a part or a smaller count. | Nothing was sent |
-| Reading project files took too long. Check the disk and try again. | Nothing was sent |
-| Reading project progress took too long. Read job status and try again; never repeat an uncertain Start. | Nothing was sent |
-| Save the project as UTF-8 TOML. | Nothing was sent |
-| The file exceeds the project size limit. Choose a smaller file. | Nothing was sent |
-| The file is not regular or exceeds the project size limit. Choose a smaller regular file. | Nothing was sent |
-| The folder has too many entries. Use a folder with at most 1000 entries. | Nothing was sent |
-| The folder has too many models. Use at most 500 parts. | Nothing was sent |
-| The generated manifest is too large. Use fewer parts. | Nothing was sent |
-| The project file changed while queueing. Read project show and approve its current hash before continuing. | Nothing was sent |
-| This project was not added. | Nothing was sent |
-| There are already 100 projects. Remove one that is finished, then add this one. | Nothing was sent |
-| Too many saved projects. Move old records out of the projects folder in the data folder. | Nothing was sent |
-| Choose a file inside the projects folder that is set in the config of the service. | Nothing was sent |
-| Cannot read the projects folder. Check that it exists and that the service can read it. | Nothing was sent |
-| Projects have no folder yet. Set folder under [projects] in the config, put the project's files there, and restart the service. | Nothing was sent |
-| The [projects] table takes only folder, the full path of the folder that holds the project files. See docs/print.md. | Nothing was sent |
-| This project was removed. Add its manifest as a new project to queue more parts. | Nothing was sent |
-| Use 1 to 500 parts. | Nothing was sent |
-| Use a printed count from 0 to 10000000. | Nothing was sent |
-| Use at most 500 parts, including plates. | Nothing was sent |
-| count: use a whole number from 1 to 10000. | Nothing was sent |
-| file: choose a .3mf, .stl, .gcode, or .bgcode file. | Nothing was sent |
-| file: missing, not a regular file, or larger than 200 MiB. Restore it or choose a smaller regular file. | Nothing was sent |
-| options: use plain names of 1 to 256 bytes and a plate number from 1. | Nothing was sent |
-| options: use the documented job options table. | Nothing was sent |
+| Message or template | Sending | What to do next |
+|---|---|---|
+| Cannot write the project report. Check the output destination and read project show before queueing again. | Nothing was sent | Check the output destination. |
+| printer: choose any or a printer ID of 1 to 64 ASCII letters, digits, hyphens or underscores. | Nothing was sent | Use a configured printer ID or any. |
+| {name}: use 1 to 256 bytes of plain text. | Nothing was sent | Correct the named manifest field. |
+| Part {part}: {e} | Nothing was sent | Restore the file or fix the reported file problem. |
+| A 3MF has too many entries. Export a smaller file. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Another project operation is in progress. Try again after it finishes. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Cannot create project.toml. Check access and choose a folder without that file. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Cannot encode the project file. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Cannot encode the project report. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Cannot inspect the file. Check access. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Cannot read a 3MF archive. Check the model files. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Cannot read a 3MF entry. Export the file again. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Cannot read a folder entry. Check access. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Cannot read or save this project. Check the projects folder and restore a valid backup; printer controls are unaffected. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Cannot read the file. Restore it and check access. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Cannot read the model folder. Check access. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Cannot read this TOML entry. Check its spelling and value type. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Cannot resolve the project folder. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Check the project file and try again. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Choose a .3mf, .stl, .gcode, or .bgcode file. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Choose a named model file. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Choose a part number from project show. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Choose a project command from project --help. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Choose a project file in a folder. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Choose a regular file, not a link or device. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Choose a valid part number; count needs one part and must be from 1 to 100. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| No configured printer can prepare this part. Configure a printer and try again. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| No supported models were found. Add model files to the folder. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Part {part} changed. Read project show, review its old-version prints, then approve the current hash before queueing. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Project check found problems. Fix the listed lines and check again. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Project files exceed 2 GiB. Split this project into smaller projects. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Queue at most 100 copies per request and 5000 tracked jobs per project. Choose a part or a smaller count. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Reading project files took too long. Check the disk and try again. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Reading project progress took too long. Read job status and try again; never repeat an uncertain Start. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Save the project as UTF-8 TOML. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| The file exceeds the project size limit. Choose a smaller file. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| The file is not regular or exceeds the project size limit. Choose a smaller regular file. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| The folder has too many entries. Use a folder with at most 1000 entries. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| The folder has too many models. Use at most 500 parts. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| The generated manifest is too large. Use fewer parts. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| The project file changed while queueing. Read project show and approve its current hash before continuing. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| This project was not added. | Nothing was sent | Correct the lines it names. |
+| There are already 100 projects. Remove one that is finished, then add this one. | Nothing was sent | Remove a finished project. |
+| Too many saved projects. Move old records out of the projects folder in the data folder. | Nothing was sent | Move old records elsewhere. |
+| Choose a file inside the projects folder that is set in the config of the service. | Nothing was sent | Move the file into the projects folder. |
+| Cannot read the projects folder. Check that it exists and that the service can read it. | Nothing was sent | Create the folder or fix its access. |
+| Projects have no folder yet. Set folder under [projects] in the config, put the project's files there, and restart the service. | Nothing was sent | Set the folder and restart the service. |
+| The [projects] table takes only folder, the full path of the folder that holds the project files. See docs/print.md. | Nothing was sent | Correct the `[projects]` table. |
+| This project was removed. Add its manifest as a new project to queue more parts. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Use 1 to 500 parts. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Use a printed count from 0 to 10000000. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| Use at most 500 parts, including plates. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| count: use a whole number from 1 to 10000. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| file: choose a .3mf, .stl, .gcode, or .bgcode file. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| file: missing, not a regular file, or larger than 200 MiB. Restore it or choose a smaller regular file. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| options: use plain names of 1 to 256 bytes and a plate number from 1. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
+| options: use the documented job options table. | Nothing was sent | Correct the project or read its tracked jobs as the message directs. |
 
 Filament-slot preparation refusals (no machine action is sent):
 
-| Message or template | What to do next |
-|---|---|
-| Use slot_map as filament=slot pairs, such as 1=3,2=0; use distinct filament numbers 1–64 and slots 0–15, within 256 bytes. | Nothing was sent |
-| The slot map names a filament outside the file's reported list. Map only filaments listed in the file, then prepare again. | Nothing was sent |
-| Slot mapping is not supported yet for this printer. Leave out slot_map and review the printer's own tool assignments. | Nothing was sent |
+| Message or template | Sending | What to do next |
+|---|---|---|
+| Use slot_map as filament=slot pairs, such as 1=3,2=0; use distinct filament numbers 1–64 and slots 0–15, within 256 bytes. | Nothing was sent | Correct the job option; malformed API maps return 400 |
+| The slot map names a filament outside the file's reported list. Map only filaments listed in the file, then prepare again. | Nothing was sent | Correct the job map; preparation returns 409 |
+| Slot mapping is not supported yet for this printer. Leave out slot_map and review the printer's own tool assignments. | Nothing was sent | Use the existing tool workflow; preparation returns 409 |
+
 
 
 For a job prepared with `slot_map`, Start refuses when the reported slots changed since then:
