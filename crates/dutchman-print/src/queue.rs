@@ -797,6 +797,9 @@ pub(super) async fn challenge(
             .ok_or_else(missing)?
             .options
             .clone();
+        if options.slot_map.is_some() {
+            return Err(refused(crate::slots::start::OTHER_PRINTER));
+        }
         let storage = app.config.storage.clone();
         tokio::task::spawn_blocking(move || hardening::check_storage(&storage.data_dir, storage.max_data, storage.min_free))
             .await.map_err(internal)?.map_err(|_| (
@@ -905,6 +908,7 @@ pub(super) async fn challenge(
         );
         new_id
     };
+    app.backend.inherit_project(&entry.job, &bound).await.map_err(backend_error)?;
     crate::projects::link::bind(&app.config.storage.data_dir, &entry.job, &bound)
         .await
         .map_err(internal)?;

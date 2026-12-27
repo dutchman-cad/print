@@ -113,6 +113,9 @@ async fn reviewed_file(
     if works_without_saving(action) {
         return Ok(None);
     }
+    if action == "start" && safety.start_attempted(job).await {
+        return Err(Error::Refused("Start was already attempted. Read status to reconcile it; Start will not be repeated.".into()));
+    }
     crate::slots::review_digest(safety, job, action).await.map_err(|error| crate::printers::unsent_read(crate::printers::before_send(error)))
 }
 // Share disk decoding and restart invalidation with the fuzz target.

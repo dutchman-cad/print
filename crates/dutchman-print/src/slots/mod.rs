@@ -2,12 +2,13 @@
 mod inventory;
 mod mapping;
 mod review;
+pub(crate) mod start;
 
 pub(crate) use inventory::BambuSlots;
 pub use inventory::{duet, moonraker, octoprint};
 pub(crate) use mapping::{configured, saved};
 pub use mapping::{decode_option, parse_map, Map, MAP_HELP, MAP_UNSUPPORTED};
-pub(crate) use review::{append_review, check_file_map};
+pub(crate) use review::{append_review, check_file_map, check_selected as review_selected};
 
 use serde::{Deserialize, Serialize};
 

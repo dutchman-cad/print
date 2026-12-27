@@ -1683,6 +1683,7 @@ impl Printers {
                     "Start configuration changed. Prepare and review again.",
                 ));
             }
+            crate::slots::review_selected(&bytes, &client.snapshot().await.slots, &slot_profile.ams_mapping)?;
             client
                 .upload_mapped(&target.filename, &bytes, target.plate, selected_map)
                 .await?;

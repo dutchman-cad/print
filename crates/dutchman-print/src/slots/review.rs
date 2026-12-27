@@ -209,3 +209,22 @@ pub(crate) fn check_file_map(
     }
     Ok(())
 }
+
+/// Unknown occupancy or material never establishes a usable chosen slot. File colors,
+/// when present, must match as well. This does not select a replacement slot.
+pub(crate) fn check_selected(bytes: &[u8], slots: &[Slot], map: &Map) -> Result<(), crate::backend::Error> {
+    let needs = requirements(bytes);
+    for (filament, selected) in map {
+        let index = filament.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+        let material = index.and_then(|n| needs.material.get(n)).and_then(Option::as_deref);
+        let color = index.and_then(|n| needs.colors.get(n)).and_then(Option::as_deref);
+        let fits = slots.iter().take(64).filter(|s| s.slot == *selected).collect::<Vec<_>>();
+        let valid = matches!(fits.as_slice(), [slot] if slot.empty == Some(false)
+            && slot.material.as_deref().is_some_and(|have| material.is_none_or(|need| need.eq_ignore_ascii_case(have)))
+            && color.is_none_or(|need| slot.color.as_deref().is_some_and(|have| same_color(need, have))));
+        if index.is_none() || *selected > 15 || !valid {
+            return Err(crate::backend::Error::NotSent(super::start::CHOICE.into()));
+        }
+    }
+    Ok(())
+}

@@ -53,6 +53,12 @@ struct StopReceipt {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Review {
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    slots: serde_json::Value,
+    #[serde(default)]
+    attempted: bool,
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    project: serde_json::Value,
     #[serde(default)]
     spools: Vec<crate::spools::Usage>,
     printer: String,
@@ -1127,6 +1133,20 @@ impl Safety {
         }
         Ok(Some(digest))
     }
+    pub(crate) async fn start_attempted(&self, id: Option<&str>) -> bool {
+        let Some(id) = id else { return false };
+        self.state.lock().await.reviews.get(id).is_some_and(|r| r.attempted)
+    }
+    pub(crate) async fn project_review(&self, id: &str, review: serde_json::Value) -> Result<(), Error> {
+        let mut state = self.state.lock().await;
+        state.reviews.get_mut(id).ok_or(Error::NotFound)?.project = review;
+        self.checkpoint(&state).await
+    }
+    pub(crate) async fn inherit_project(&self, source: &str, target: &str) -> Result<(), Error> {
+        if source == target { return Ok(()) }
+        let review = self.state.lock().await.reviews.get(source).ok_or(Error::NotFound)?.project.clone();
+        self.project_review(target, review).await
+    }
     pub fn with_store(mut self, path: std::path::PathBuf) -> Self {
         self.store = Some(path);
         self
@@ -1468,6 +1488,9 @@ impl Backend for Safety {
     ) -> Reply<'a, Estimate> {
         Box::pin(async move {
             let digest = hash(&file_bytes(path).await?);
+            let slots = if options.slot_map.is_some() {
+                crate::slots::start::capture(options.slot_map.as_deref(), self.inner.printer(printer).await?.slots)?
+            } else { serde_json::Value::Null };
             let metadata_options = options.clone();
             let selected = options
                 .filament_profile
@@ -1558,6 +1581,9 @@ impl Backend for Safety {
             state.reviews.insert(
                 id.into(),
                 Review {
+                    slots,
+                    attempted: false,
+                    project: serde_json::Value::Null,
                     spools: estimate.spools.clone(),
                     printer: printer.into(),
                     path: path.into(),
@@ -1624,6 +1650,16 @@ impl Backend for Safety {
                     "Prepared file or printer changed. Prepare and review the job again.".into(),
                 ));
             }
+            if review.attempted {
+                return Err(Error::Refused("Start was already attempted. Read status to reconcile it; Start will not be repeated.".into()));
+            }
+            // Check only jobs for which no Start was attempted. Never turn an uncertain
+            // prior send into a not-sent refusal, even when feature files changed later.
+            if !self.inner.waiting_jobs(&[id]).await?.contains_key(id) {
+                return Err(Error::Refused("Start was already attempted. Read status to reconcile it; Start will not be repeated.".into()));
+            }
+            crate::slots::start::check(&review.slots, printer.slots.clone(), &file_bytes(&review.path).await?)?;
+            crate::projects::start::check(&review.project, id).await?;
             let mut state = self.state.lock().await;
             if state.observed.get(&job.printer)
                 != Some(&(printer.job_id.clone(), printer.detail.clone()))
@@ -1678,6 +1714,7 @@ impl Backend for Safety {
             let cleared = state.cleared.insert(job.printer.clone(), false);
             state.note_bed(&job.printer, None);
             let clearance = state.clearance.get(&job.printer).copied();
+            if let Some(review) = state.reviews.get_mut(id) { review.attempted = true; }
             self.checkpoint(&state).await?;
             drop(state);
             if self.barrier(&job.printer) != epoch {
@@ -1695,6 +1732,7 @@ impl Backend for Safety {
             }
             if matches!(&result, Err(Error::NotSent(_))) {
                 let mut state = self.state.lock().await;
+                if let Some(review) = state.reviews.get_mut(id) { review.attempted = false; }
                 // Never restore over a concurrent Stop, a new acknowledgement,
                 // or a freshness check that expired the original acknowledgement.
                 if self.barrier(&job.printer) == epoch
@@ -1931,6 +1969,10 @@ impl Backend for Safety {
     fn waiting_jobs<'a>(&'a self, ids: &'a [&'a str]) -> Reply<'a, HashMap<String, Job>> {
         Box::pin(async move {
             let mut jobs = self.inner.waiting_jobs(ids).await?;
+            {
+                let state = self.state.lock().await;
+                jobs.retain(|id, _| !state.reviews.get(id).is_some_and(|r| r.attempted));
+            }
             for job in jobs.values_mut() {
                 self.spool_notes(job);
                 self.review_cost(job);

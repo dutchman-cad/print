@@ -2,6 +2,7 @@
 pub(crate) mod link;
 pub mod manifest;
 pub(crate) mod store;
+pub(crate) mod start;
 
 pub use manifest::{check, new, Check, Issue, Part, Spec};
 
