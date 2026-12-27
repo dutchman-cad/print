@@ -1630,10 +1630,8 @@ impl Printers {
         guard: &mut MachineGuard,
     ) -> Result<Job, Error> {
         self.check_action(&target.job.printer, "start")?;
-        if target.attempted {
-            return Err(refuse("Start was already attempted. Read status to reconcile it; Start will not be repeated."));
-        }
-        if !target.slot_observation.is_null() {
+        // An attempted job is refused below in its printer's own words, never as a slot problem.
+        if !target.attempted && !target.slot_observation.is_null() {
             crate::slots::check_snapshot(
                 &target.slot_observation,
                 self.printer(&target.job.printer).await?.slots,
@@ -2894,6 +2892,9 @@ impl Backend for Printers {
                 })
                 .collect())
         })
+    }
+    fn never_started<'a>(&'a self, id: &'a str) -> Reply<'a, bool> {
+        Box::pin(async move { Ok(self.waiting_jobs(&[id]).await?.contains_key(id)) })
     }
     fn job_printer<'a>(&'a self, id: &'a str) -> Reply<'a, String> {
         Box::pin(async move { Ok(self.tracked(id).await?.job.printer) })

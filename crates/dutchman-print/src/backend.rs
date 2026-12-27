@@ -491,6 +491,11 @@ pub trait Backend: Send + Sync {
             Ok(waiting)
         })
     }
+    /// Whether this back end knows, from its own record, that it never began to start this job.
+    /// Reads no printer. Without such a record the answer stays no: the job may be printing.
+    fn never_started<'a>(&'a self, _job: &'a str) -> Reply<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
     /// Resolve a stored job's printer without reading machine status.
     fn job_printer<'a>(&'a self, job: &'a str) -> Reply<'a, String> {
         Box::pin(async move { Ok(self.job(job).await?.printer) })

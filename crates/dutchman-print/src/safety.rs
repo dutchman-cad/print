@@ -1814,6 +1814,15 @@ impl Backend for Safety {
                 let _ = self.checkpoint(&state).await;
                 return result;
             }
+            // A refusal before the first command, such as a missing SD card, leaves the job
+            // startable. Only the printer's own record of attempts can say so.
+            if result.is_err() && self.inner.never_started(id).await.unwrap_or(false) {
+                let mut state = self.state.lock().await;
+                if let Some(review) = state.reviews.get_mut(id) {
+                    review.attempted = false;
+                }
+                let _ = self.checkpoint(&state).await;
+            }
             if let Ok(mut records) = self.history_pending.records.try_lock() {
                 if let Some(record) = records.get_mut(id) {
                     record.started_at = Some(time);

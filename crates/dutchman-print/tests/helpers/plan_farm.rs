@@ -272,6 +272,8 @@ impl Farm {
             kept_files: Some(store.clone()),
             ..Default::default()
         };
+        // The caller of router() prepares the data folder, as the program itself does.
+        std::fs::create_dir_all(dir).unwrap();
         settings.storage.data_dir = dir.to_path_buf();
         settings.storage.min_free = 0;
         let (app, safety) = dutchman_print::router_with_shutdown(probe.clone(), settings);
