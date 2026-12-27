@@ -69,6 +69,7 @@ pub mod plates;
 pub mod printers;
 mod private_write;
 mod progress;
+mod projects;
 mod proxy;
 pub mod prusalink;
 pub mod repetier;
