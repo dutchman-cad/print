@@ -165,7 +165,8 @@ async fn stack_same_entry_concurrent_dispatch_sends_one_start() {
     .await
     .unwrap();
     assert_eq!(status, 409, "{refused}");
-    assert_eq!(refused["sent"], false);
+    // The first Start is on its way: this refusal must not read as "nothing was sent".
+    assert!(refused["sent"].is_null(), "{refused}");
     assert_eq!(farm.probe.starts.load(Ordering::SeqCst), 1);
     farm.probe.release.add_permits(1);
     assert_eq!(first.await.0, 200);
@@ -205,13 +206,14 @@ async fn stack_lost_start_reply_stays_reserved_across_plan_repeat_and_restart() 
     let plan = farm.get("/api/v1/queue/plan?suggest=true").await;
     assert!(plan["current"]["entries"].as_array().unwrap().is_empty());
     assert_eq!(farm.get("/api/v1/queue").await[0]["attempted"], true);
-    let (status, _) = raw_post(
+    let (status, again) = raw_post(
         &farm,
         &format!("/api/v1/queue/{entry}/dispatch"),
         &json!({"confirmation":c["id"]}),
     )
     .await;
     assert_eq!(status, 409);
+    assert!(again["sent"].is_null(), "{again}");
     let (status, _) = raw_post(
         &farm,
         &format!("/api/v1/history/{job}/again"),
@@ -223,13 +225,14 @@ async fn stack_lost_start_reply_stays_reserved_across_plan_repeat_and_restart() 
     farm.safety.shutdown().await.unwrap();
     let restarted = Farm::configured(dir.path(), CONFIG);
     assert_eq!(restarted.get("/api/v1/queue").await[0]["attempted"], true);
-    let (status, _) = raw_post(
+    let (status, again) = raw_post(
         &restarted,
         &format!("/api/v1/queue/{entry}/dispatch"),
         &json!({"confirmation":c["id"]}),
     )
     .await;
     assert_eq!(status, 409);
+    assert!(again["sent"].is_null(), "{again}");
     assert_eq!(restarted.probe.starts.load(Ordering::SeqCst), 0);
     restarted.safety.shutdown().await.unwrap();
 }

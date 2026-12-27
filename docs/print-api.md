@@ -2059,15 +2059,13 @@ prusalink.rs fef9ea1e06520921b665cf65e25ad4d5957e956f286b93ba25599a50c495db6e
 queue.rs 05c0136e709a0451f774737d0d98039a7a96aaffe5b961a1201da6e31e895022
 queue.rs 0606adef6f00f618575c5ccbc45dde44312fc68829a16678f941ba3d93d74b96
 queue.rs 0ccf42b8fce1474e813dc7dc39aa37cc1092ac774af695605b61436489cce083
-queue.rs 0dd391149471c3e35c09dd198a914142b8a08f3e5977892275358f2896dc00de
 queue.rs 388231475534e0245c0f96422cb3c69f9e7b860baf90276e6e8e01753e691b9c
 queue.rs 3c5bad077d56f4ca9d07aa88f59dbd49fedb0f3d452f4f4b5aed3aa66250654c
-queue.rs 8b61ca8e2a33a63c789961f9f7301a4ee484c6f3b6b820eb6c45577ab5c3406e
+queue.rs 5791a013bb5ed94e9f1023c5a24d820ed0b1c19b564ba1a4b670e82790bb9ea1
 queue.rs aa0b20c4a353faa24716efeca1accae9bb62e0cbc0eb53040200015f514efbf3
 queue.rs bd1e92831891ed41c7db9ad0da2b02cb61616a1f4af0e115ad215f86a46b3fad
 queue.rs ce1801a372c847173298e9c041005cb2e2710cbc4c82797e19efc82be8b25a24
 queue.rs eb4c2faf1414b55288398ea3f7d2b6828102475f66593f3a23b86f6cb917fe3b
-queue.rs ed27805831e1a0c573536119ceb2ea9ff5ec1a250e10614de494bc605ea02550
 queue.rs eea3f1bdc3553d5770cae0cf382fc959c56319161ee5d79d4414035209c05ea8
 queue.rs f83d71add102b387b2a5233ae77d7086ebf41c9ddaa0a419814cb09003771509
 queue.rs fd7c9cc4df608dd1da7acc538b58e5952b6872d429aba40e8c9a02455928ccc1
@@ -2359,8 +2357,9 @@ Clearance requires its own ordinary printer Clear challenge and action first.
 Send the challenge once to dispatch, with the ordinary unique 64-character lowercase
 hexadecimal `Plugin-Confirmation` header. Dispatch rechecks the proposal and consumes
 the confirmation under the ordinary single-use rules. Queue refusals before a new backend
-attempt and confirmation-time file-read failures include `sent: false` for that request.
-This never resolves an earlier uncertain Start or releases its attempted reservation. It checks controls and bed
+attempt and confirmation-time file-read failures include `sent: false`. An entry whose Start
+was already attempted is refused without it, because that earlier Start may have reached the
+printer; its attempted reservation stays. It checks controls and bed
 readiness, then starts the job under the same rules as direct Start. Direct job Start refuses queued source or bound jobs; use queue
 dispatch. Invalid/missing confirmations, changed observations, missing clearance, and
 backend refusals retain the entry and record a safe `reason`. Dispatch uses the normal

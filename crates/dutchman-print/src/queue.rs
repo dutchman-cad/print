@@ -111,8 +111,13 @@ fn missing() -> Problem {
     )
 }
 fn refused(message: &str) -> Problem {
-    // This queue request stopped before its backend attempt; older attempts stay reserved.
+    // This queue request stopped before any backend attempt for its entry.
     backend_error(Error::NotSent(message.into()))
+}
+// An earlier Start of this job may have reached the printer, so never claim `sent: false`:
+// clients read that as permission to start again.
+fn maybe_started(message: &str) -> Problem {
+    (StatusCode::CONFLICT, message.into())
 }
 pub(super) async fn load(app: &App) -> Result<Vec<Entry>, Problem> {
     match crate::safety::read_state(&app.config.storage.data_dir.join("queue.json")).await {
@@ -247,6 +252,8 @@ async fn bed_checks(
     }
     checks
 }
+const DISPATCH_TRIED: &str = "Dispatch was already attempted. Read the tracked job and reconcile its outcome; never retry automatically.";
+const COPIES_TRIED: &str = "Every copy left in the queue may have been started. Read its tracked job, then remove it by its id alone.";
 const ALREADY_TRIED: &str = "Someone already tried to start or cancel this job, so it cannot be queued. Check the printer. If you need another part, add the file again.";
 pub(super) async fn add(
     State(app): State<Shared>,
@@ -280,7 +287,7 @@ pub(super) async fn add(
     // Asked before the job is read: the queue lock lets no new direct start in, and one that
     // ends from here on is already recorded when the job is read below.
     if app.is_starting(&input.job) {
-        return Err(refused(ALREADY_TRIED));
+        return Err(maybe_started(ALREADY_TRIED));
     }
     let job = app.backend.job(&input.job).await.map_err(backend_error)?;
     if job.state != JobState::Ready || !app.saved.lock().await.contains_key(&input.job) {
@@ -307,7 +314,7 @@ pub(super) async fn add(
     let id = input.job.as_str();
     let waiting = app.backend.waiting_jobs(&[id]).await;
     if !waiting.map_err(backend_error)?.contains_key(id) {
-        return Err(refused(ALREADY_TRIED));
+        return Err(maybe_started(ALREADY_TRIED));
     }
     if job.estimate.sliced && input.profile.is_some() {
         return Err(refused(
@@ -485,7 +492,7 @@ async fn remove_unstarted(app: &App, id: &str) -> Result<Vec<Entry>, Problem> {
         .cloned()
         .partition(|e| !e.attempted && e.copy.as_ref().is_some_and(|copy| copy.batch == batch));
     if removed.is_empty() {
-        return Err(refused("Every copy left in the queue may have been started. Read its tracked job, then remove it by its id alone."));
+        return Err(maybe_started(COPIES_TRIED));
     }
     save(app, &kept).await?;
     *entries = kept;
@@ -932,12 +939,24 @@ pub(super) async fn dispatch(
     let checked = async {
         confirmation_header(&headers)?;
         if entry.attempted {
-            return Err(refused("Dispatch was already attempted. Read the tracked job and reconcile its outcome; never retry automatically."));
+            return Err(maybe_started(DISPATCH_TRIED));
         }
-        let bound = entry.prepared.as_deref().ok_or_else(|| refused("Request a queue confirmation before dispatch."))?;
-        let printer = app.backend.job_printer(bound).await.map_err(backend_error)?;
-        if !proposals?.iter().any(|p| p.id == id && p.printer.as_ref() == Some(&printer)) {
-            return Err(refused("The proposed printer changed. Ask for a new queue confirmation."));
+        let bound = entry
+            .prepared
+            .as_deref()
+            .ok_or_else(|| refused("Request a queue confirmation before dispatch."))?;
+        let printer = app
+            .backend
+            .job_printer(bound)
+            .await
+            .map_err(backend_error)?;
+        if !proposals?
+            .iter()
+            .any(|p| p.id == id && p.printer.as_ref() == Some(&printer))
+        {
+            return Err(refused(
+                "The proposed printer changed. Ask for a new queue confirmation.",
+            ));
         }
         confirm(&app, &headers, request, "start", bound).await?;
         if let Some(saved) = app.saved.lock().await.get_mut(bound) {
@@ -951,7 +970,8 @@ pub(super) async fn dispatch(
         // Fail closed before any backend attempt, including across process loss.
         save(&app, &entries).await?;
         Ok(bound.to_string())
-    }.await;
+    }
+    .await;
     let bound = match checked {
         Ok(bound) => bound,
         Err(error) => {
@@ -1224,11 +1244,11 @@ mod coverage_tests {
             .await
             .unwrap_err();
             let expected = if saved_refusal {
-                "The proposed printer changed. Ask for a new queue confirmation."
+                refused("The proposed printer changed. Ask for a new queue confirmation.")
             } else {
-                "Dispatch was already attempted. Read the tracked job and reconcile its outcome; never retry automatically."
+                maybe_started(DISPATCH_TRIED)
             };
-            assert_eq!(error, refused(expected));
+            assert_eq!(error, expected);
             assert_eq!(load(&restarted).await.unwrap()[0].attempted, !saved_refusal);
         }
     }
