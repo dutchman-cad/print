@@ -26,6 +26,7 @@ fn empty() -> Printers {
         slicer: None,
         slicers: BTreeMap::new(),
         mqtt: None,
+        messages: Vec::new(),
         notify: None,
         slicer_upload: Default::default(),
         printers: vec![],

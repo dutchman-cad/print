@@ -119,6 +119,7 @@ async fn read(kind: &str, partial: bool) {
             slicer: None,
             slicers: Default::default(),
             mqtt: None,
+            messages: Vec::new(),
             notify: None,
             slicer_upload: Default::default(),
             printers: vec![p.clone()],

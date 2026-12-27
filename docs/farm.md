@@ -633,3 +633,6 @@ metrics = true
 Scrape `/metrics` with the same access settings as the API. It contains no filenames or backend
 addresses, and collecting numbers never starts, cancels, or retries a print. Keep the private data
 folder backed up if you need lifetime numbers.
+
+For private event destinations and the confirmed test command, see
+[Messages on your phone](print.md#messages-on-your-phone).

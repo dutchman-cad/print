@@ -192,6 +192,7 @@ impl Fake {
             slicer: None,
             slicers: Default::default(),
             mqtt: None,
+            messages: Vec::new(),
             notify: None,
             slicer_upload: Default::default(),
             printers: vec![self.printer(profile)],

@@ -11,6 +11,11 @@ Not released yet. Tested against simulated printers.
 - Diagnose config, slicers, printers and the local service with `dutchman-print doctor`;
   export an anonymized [bug report](docs/print.md#when-something-doesnt-work).
 
+| Feature | Availability |
+|---|---|
+| Phone messages | ntfy, Discord, Slack, Telegram and webhooks; a test command, quiet hours in local time and optional preview pictures; not tried with the real services yet. |
+
+
 - Prepare and estimate jobs from 3MF or STL files with separately installed slicers, or print
   [files that are already sliced](docs/print.md#already-sliced-files).
 - Take files from a slicer's own [Upload button](docs/print.md#upload-from-a-slicer), then find and
