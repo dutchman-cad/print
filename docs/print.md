@@ -4292,12 +4292,6 @@ Set offline material and firmware facts in the optional `file_setup` table on a
 printer. `filament_profile` is a slicer preset name, so it is not treated as a
 material type. For example, this complete configuration describes a demo printer:
 
-## Home Assistant and MQTT
-
-Optional outbound-only MQTT telemetry runs with `serve`. It never subscribes or accepts
-commands. Start, Stop, Cancel and shutdown do not wait for the broker. Broker failures
-retry with waits growing from one second to at most one minute.
-
 ```toml
 [backend]
 kind = "simulated"
@@ -4584,6 +4578,15 @@ print hours, queue length and the age of its last successful fleet status read. 
 file, job, material, printer-name or address labels. Scrapes may read status, never send commands.
 See [the metrics reference](print-api.md#farm-statistics-and-metrics) for names and limits.
 
+## Home Assistant and MQTT
+
+Optional outbound-only MQTT telemetry runs with `serve`. It never subscribes or accepts
+commands. Start, Stop, Cancel and shutdown do not wait for the broker. Broker failures
+retry with waits growing from one second to at most one minute.
+
+```toml
+[backend]
+kind = "simulated"
 slice = false
 
 [[printers]]
