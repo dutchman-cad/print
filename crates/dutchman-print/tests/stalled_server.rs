@@ -113,6 +113,8 @@ async fn read(kind: &str, partial: bool) {
         use dutchman_print::backend::Backend as _;
         let config = dutchman_print::config::Config {
             cost: None,
+
+            history: Default::default(),
             backend: dutchman_print::config::Backend {
                 kind: "printers".into(),
                 slice: false,

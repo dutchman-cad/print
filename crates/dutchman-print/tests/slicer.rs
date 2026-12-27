@@ -211,6 +211,8 @@ async fn simulated_backend_slices_when_enabled() {
     expected(&dir, "prusaslicer");
     let cfg = dutchman_print::config::Config {
         cost: None,
+
+        history: Default::default(),
         backend: dutchman_print::config::Backend {
             kind: "simulated".into(),
             slice: true,
@@ -475,6 +477,8 @@ G1 X0
     p.filament_profile = None;
     let cfg = dutchman_print::config::Config {
         cost: None,
+
+        history: Default::default(),
         backend: dutchman_print::config::Backend {
             kind: "simulated".into(),
             slice: true,
@@ -853,6 +857,8 @@ async fn stop_on_another_printer_answers_while_slicing() {
         dutchman_print::simulated::Simulated::new(
             dutchman_print::config::Config {
                 cost: None,
+
+                history: Default::default(),
                 backend: dutchman_print::config::Backend {
                     kind: "simulated".into(),
                     slice: true,
@@ -978,6 +984,8 @@ async fn odd_estimates_do_not_block_prepare_or_stop() {
         )).unwrap();
         let cfg = dutchman_print::config::Config {
             cost: None,
+
+            history: Default::default(),
             backend: dutchman_print::config::Backend {
                 kind: "simulated".into(),
                 slice: true,

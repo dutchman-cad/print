@@ -186,6 +186,8 @@ impl Fake {
     pub fn config(&self, profile: &str) -> dutchman_print::config::Config {
         dutchman_print::config::Config {
             cost: None,
+
+            history: Default::default(),
             backend: dutchman_print::config::Backend {
                 kind: "printers".into(),
                 slice: false,

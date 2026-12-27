@@ -31,6 +31,9 @@ Not released yet. Tested against simulated printers.
   [farm page](docs/print.md#farm-page) shows printers, progress, the queue, and recent history.
 - Track [filament left](docs/print.md#filament-left) on person-maintained spools and printer slots;
   reviews warn about shortages and material differences, and finished history deducts use once.
+
+- Optionally keep private model copies and [print something again](docs/print.md#print-something-again)
+  from history with a new review and fresh confirmations.
 - Keep persistent print history and bed-clear acknowledgements; filter them through
   `dutchman-print history` or the [history API](docs/print-api.md#print-history).
   History failures are logged, and slow history writes never hold up printer actions.

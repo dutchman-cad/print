@@ -123,6 +123,10 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Prepare a new job from retained history on the running service. Never starts it.
+    Again(queue_cli::AgainFlags),
+    /// List or remove private retained model files.
+    KeptFiles(kept_cli::Flags),
     /// Manage the running server's print farm queue.
     Queue(queue_cli::Flags),
     /// List the running server's jobs that are prepared and waiting.
@@ -460,6 +464,12 @@ async fn run(args: Args) -> Result<(), CliError> {
         }
         return Ok(());
     }
+    if let Command::Again(flags) = args.command {
+        return queue_cli::again(flags).await;
+    }
+    if let Command::KeptFiles(flags) = args.command {
+        return kept_cli::run(flags, args.config, args.data_dir).await;
+    }
     if let Command::Queue(flags) = args.command {
         return queue_cli::run(flags).await;
     }
@@ -592,6 +602,8 @@ async fn run(args: Args) -> Result<(), CliError> {
             .await
             .map_err(Into::into);
     }
+
+    let kept = dutchman_print::kept_files::Store::new(&data_dir, config.clone());
     if let Command::Profiles { slicer, kind, json } = &args.command {
         let report = dutchman_print::slicer::profiles::list(&config, slicer.as_deref(), *kind)?;
         if *json {
@@ -709,7 +721,8 @@ async fn run(args: Args) -> Result<(), CliError> {
         if data_dir.exists() {
             safety = safety
                 .with_store(safety_path.clone())
-                .with_history(data_dir.clone());
+                .with_history(data_dir.clone())
+                .with_kept_files(kept.clone());
         }
         safety.restore(&safety_path).await?;
         safety.poll_history_best_effort(true).await;
@@ -780,6 +793,8 @@ async fn run(args: Args) -> Result<(), CliError> {
             cameras,
             farm_page,
             metrics,
+
+            kept_files: Some(kept.clone()),
             ..Default::default()
         };
         settings.storage.data_dir = data_dir.clone();
@@ -800,7 +815,8 @@ async fn run(args: Args) -> Result<(), CliError> {
     let safety_path = state.with_extension("safety.json");
     let safety = dutchman_print::safety::Safety::new(backend.clone())
         .with_store(safety_path.clone())
-        .with_history(data_dir.clone());
+        .with_history(data_dir.clone())
+        .with_kept_files(kept.clone());
     safety.restore(&safety_path).await?;
     safety.poll_history_best_effort(true).await;
     let result = command(args.command, &safety, &data_dir).await;
@@ -988,10 +1004,16 @@ async fn command(
                 let records = dutchman_print::history::query(data, &filter).await?;
                 if csv {
                     print!("{}", dutchman_print::history::csv(&records));
-                } else if json { output(&records).map_err(dutchman_print::backend::Error::Failed)?; } else {
-                    for record in records {
-                        println!("{}", dutchman_print::terminal_cells::line(&format!("{} {} {} {}", record.ended_at, record.printer, dutchman_print::history::outcome_label(&record.outcome),
-                            record.job_name.as_deref().unwrap_or("Bed clear"))));
+                } else if json { output(&backend.history_reports(records).await).map_err(dutchman_print::backend::Error::Failed)?; } else {
+                    let keeps = backend.kept_files().is_some_and(|store| store.enabled());
+                    for entry in backend.history_reports(records).await {
+                        let record = entry.record;
+                        let mut line = format!("{} {} {} {}", record.ended_at, record.printer, dutchman_print::history::outcome_label(&record.outcome),
+                            record.job_name.as_deref().unwrap_or("Bed clear"));
+                        if let Some(id) = record.job_id.as_deref().filter(|_| keeps) {
+                            line.push_str(&format!(" | {id}: {}", entry.repeat_reason.as_deref().unwrap_or("Can be printed again.")));
+                        }
+                        println!("{}", terminal_line(&line));
                     }
                 }
                 }
@@ -1154,6 +1176,9 @@ async fn command(
             | Command::Doctor(_)
             | Command::ConfigCheck { .. }
             | Command::Spool(_)
+
+            | Command::Again(_)
+            | Command::KeptFiles(_)
             | Command::Queue(_)
             | Command::Jobs(_)
             | Command::Printers { .. }
@@ -1474,6 +1499,7 @@ async fn real_command(
             .map_err(|_| "Cannot listen on the selected address.")?;
         let metrics = config.server.metrics;
         let farm_page = farm_page_allowed(config.server.farm_page, login.is_some(), listen);
+        let kept = dutchman_print::kept_files::Store::new(data, config.clone());
         let mut settings = ServerConfig {
             login,
             public_origin,
@@ -1487,6 +1513,8 @@ async fn real_command(
             cameras: dutchman_print::camera::Cameras::new(config),
             farm_page,
             metrics,
+
+            kept_files: Some(kept.clone()),
             ..Default::default()
         };
         settings.storage.data_dir = data.into();
@@ -1505,7 +1533,8 @@ async fn real_command(
     let safety_path = state.with_extension("safety.json");
     let safety = dutchman_print::safety::Safety::new(backend.clone())
         .with_store(safety_path.clone())
-        .with_history(data.into());
+        .with_history(data.into())
+        .with_kept_files(dutchman_print::kept_files::Store::new(data, config.clone()));
     safety.restore(&safety_path).await?;
     safety.poll_history_best_effort(true).await;
     let result = command(cmd, &safety, data).await;
@@ -1999,3 +2028,6 @@ mod shutdown_real_stop;
 
 mod care_cli;
 mod spool_cli;
+
+#[path = "kept_cli.rs"]
+mod kept_cli;
