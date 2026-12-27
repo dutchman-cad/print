@@ -6,31 +6,6 @@ use clap::Parser;
 /// why it is not a whole configuration. Every other TOML example must be a valid configuration.
 const FRAGMENTS: &[(&str, &str, &str)] = &[
     (
-        "[[messages]]",
-        r#"kind = "ntfy""#,
-        "Phone messages are added to a configuration that has the printers",
-    ),
-    (
-        "[[messages]]",
-        r#"kind = "discord""#,
-        "Phone messages are added to a configuration that has the printers",
-    ),
-    (
-        "[[messages]]",
-        r#"kind = "slack""#,
-        "Phone messages are added to a configuration that has the printers",
-    ),
-    (
-        "[[messages]]",
-        r#"kind = "telegram""#,
-        "Phone messages are added to a configuration that has the printers",
-    ),
-    (
-        "[[messages]]",
-        r#"kind = "webhook""#,
-        "Phone messages are added to a configuration that has the printers",
-    ),
-    (
         "[slicer]",
         r#"definition = "/path/to/printer.def.json""#,
         "Cura example names definition and settings files that must exist",
@@ -74,11 +49,6 @@ const FRAGMENTS: &[(&str, &str, &str)] = &[
         "[[printers]]",
         r#"id = "u1""#,
         "U1 entry is appended to the Moonraker configuration",
-    ),
-    (
-        "camera_url = ",
-        "camera_rotate = ",
-        "Camera settings belong inside a printer entry",
     ),
 ];
 

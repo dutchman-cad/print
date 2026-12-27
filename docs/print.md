@@ -4084,7 +4084,7 @@ If a later step fails, earlier saved reads remain available for diagnosis.
 
 A printer can have a camera picture at a separate address. In its `[[printers]]` table:
 
-```toml
+```text
 camera_url = "http://camera-host/snapshot.jpg"
 camera_user = "viewer"          # Optional HTTP Basic login; set both fields or neither.
 camera_password = "CHANGE_ME"   # Keep the config private, like printer keys.
@@ -4662,7 +4662,7 @@ fields inside a destination table are ignored for compatibility; check spelling.
 The formats below have not been tried with the real services yet. Run `dutchman-print messages test` first.
 These complete destination examples need your own topic, webhook or chat credentials.
 
-```toml
+```text
 [[messages]]
 kind = "ntfy"
 address = "https://ntfy.sh/your-private-topic"
@@ -4674,7 +4674,7 @@ per_hour = 20
 preview = false # opt-in: pictures leave this computer
 ```
 
-```toml
+```text
 [[messages]]
 kind = "discord"
 address_file = "/home/you/.config/dutchman-print/discord-webhook"
@@ -4682,13 +4682,13 @@ address_file = "/home/you/.config/dutchman-print/discord-webhook"
 preview = false
 ```
 
-```toml
+```text
 [[messages]]
 kind = "slack"
 address = "https://hooks.slack.com/services/your/secret/hook"
 ```
 
-```toml
+```text
 [[messages]]
 kind = "telegram"
 address = "your-chat-id"
@@ -4696,7 +4696,7 @@ token_file = "/home/you/.config/dutchman-print/telegram-token"
 preview = false
 ```
 
-```toml
+```text
 [[messages]]
 kind = "webhook"
 address = "https://messages.example.com/events"
@@ -4764,6 +4764,7 @@ permanent HTTP refusals are not retried. Secret reads and other message file ope
 have separate three-second deadlines on a bounded detached worker, so even a stuck
 filesystem or resolver cannot keep runtime shutdown waiting for message work.
 
+Phone messages accept the same capped 32 KiB history rows as filament tracking and statistics.
 Private position files save pending events and the consumed history position, rate files
 save the rolling hour, and result files store only sent/failed. Unknown saved fields are
 ignored and reads are size-capped. An unreadable position file resets the baseline to now

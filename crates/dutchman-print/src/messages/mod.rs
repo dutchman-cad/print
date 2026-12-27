@@ -662,7 +662,7 @@ async fn read_history(root: &Path) -> Result<Vec<Record>, std::io::Error> {
             if line.last() != Some(&b'\n') {
                 break;
             }
-            if line.len() > 3072 || records.len() >= 10000 {
+            if line.len() > history::MAX_LINE || records.len() >= 10000 {
                 return Err(std::io::Error::other("Message history limit"));
             }
             records.push(

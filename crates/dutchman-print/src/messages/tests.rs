@@ -639,3 +639,37 @@ async fn test_command_requires_confirmation_and_records_result() {
         b"sent"
     );
 }
+
+#[tokio::test]
+async fn phone_messages_read_large_filament_history_with_statistics() {
+    let _io = TEST_IO.lock().await;
+    let root = tempfile::tempdir().unwrap();
+    let mut ended = record();
+    ended.statistics.material = Some("PLA".into());
+    ended.statistics.slicer = Some("prusaslicer".into());
+    ended.estimate = Some(crate::backend::Estimate {
+        spools: (0..16)
+            .map(|slot| crate::spools::Usage {
+                spool: format!("{slot:032x}"),
+                slot,
+                required_tenths: Some(100),
+                note: Some("a".repeat(200)),
+            })
+            .collect(),
+        ..Default::default()
+    });
+    let mut bytes = serde_json::to_vec(&ended).unwrap();
+    bytes.push(b'\n');
+    assert!(bytes.len() > 3072 && bytes.len() < history::MAX_LINE);
+    std::fs::write(root.path().join("history.jsonl"), bytes).unwrap();
+    let records = read_history(root.path()).await.unwrap();
+    assert_eq!(records.len(), 1);
+    let first = records.first().unwrap();
+    assert_eq!(first.statistics.material.as_deref(), Some("PLA"));
+    assert_eq!(first.estimate.as_ref().unwrap().spools.len(), 16);
+    let mut oversized = serde_json::to_vec(&ended).unwrap();
+    oversized.resize(history::MAX_LINE, b' ');
+    oversized.push(b'\n');
+    std::fs::write(root.path().join("history.jsonl"), oversized).unwrap();
+    assert!(read_history(root.path()).await.is_err());
+}

@@ -2439,7 +2439,11 @@ limits, incomplete results, privacy and report export. It never consumes a machi
 confirmation or sends a machine command. No new not-sent refusal is introduced.
 The `data-folder.care` check reads and validates `care.json` without changing it or
 acquiring care/history locks; damage, oversized data and unreadable files are broken
-checks. The ordinary config check includes inspection's `printers.file_setup` fields.
+checks. Doctor also validates statistics, spool, MQTT discovery, and bounded message
+state files without recovery or copying their contents. A statistics recovery marker
+warns that older totals may be incomplete. MQTT credentials and message tokens are
+excluded from report text, including version strings returned by slicer wrappers.
+The ordinary config check includes inspection's `printers.file_setup` fields.
 
 The existing `GET /healthz` success object gains `version` (string), the running
 service's package version, alongside `service`, `api` and optional storage health

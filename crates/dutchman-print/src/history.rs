@@ -7,7 +7,7 @@ use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
 
 const KEEP: usize = 10_000;
 const MAX_BYTES: u64 = 32 << 20;
-const MAX_LINE: usize = 32 << 10;
+pub(crate) const MAX_LINE: usize = 32 << 10;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Record {
