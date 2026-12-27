@@ -60,6 +60,8 @@ pub struct Report {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slicer_checks: Option<Vec<presence::Item>>,
     pub problems: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub folder_notes: Vec<String>,
     pub ok: bool,
 }
 
@@ -77,6 +79,7 @@ pub fn check(path: &Path, chosen_by: ChosenBy, slicer: bool) -> Report {
         slicers: Vec::new(),
         slicer_checks: slicer.then(Vec::new),
         problems: Vec::new(),
+        folder_notes: Vec::new(),
         ok: false,
     };
     match Config::load(path) {
@@ -126,6 +129,9 @@ fn inspect(config: &Config, report: &mut Report) {
         .iter()
         .map(crate::messages::Config::summary)
         .collect();
+    let (problems, notes) = crate::inbox::inspect(config);
+    report.problems.extend(problems);
+    report.folder_notes = notes;
     let real = config.backend.kind == "printers";
     report.backend = Some(config.backend.kind.clone());
     let private = config.private_values();
@@ -330,6 +336,9 @@ impl Report {
         }
         for item in self.slicer_checks.iter().flatten() {
             text.push_str(&item.line());
+        }
+        for note in &self.folder_notes {
+            text.push_str(&format!("Note: {note}\n"));
         }
         for problem in &self.problems {
             text.push_str(&format!("Problem: {problem}\n"));

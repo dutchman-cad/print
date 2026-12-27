@@ -78,6 +78,7 @@ pub struct ServerConfig {
     pub kept_files: Option<crate::kept_files::Store>,
     /// The only folder project files are read from; none refuses new projects.
     pub projects_folder: Option<PathBuf>,
+    pub folders: Vec<crate::inbox::Folder>,
 }
 impl Default for ServerConfig {
     fn default() -> Self {
@@ -99,6 +100,7 @@ impl Default for ServerConfig {
 
             kept_files: None,
             projects_folder: None,
+            folders: Vec::new(),
         }
     }
 }
@@ -136,6 +138,7 @@ struct App {
     confirmations: Confirmations,
     saved: Mutex<HashMap<String, Saved>>,
     queue: Mutex<Vec<queue::Entry>>,
+    inbox: Mutex<Vec<crate::inbox::Report>>,
     uploads: Semaphore,
     runs: Semaphore,
 }
@@ -302,6 +305,10 @@ pub fn router_with_shutdown(
         uploads: Semaphore::new(config.storage.uploads.clamp(1, Semaphore::MAX_PERMITS)),
         runs: Semaphore::new(config.storage.runs.clamp(1, Semaphore::MAX_PERMITS)),
         save_health: crate::save_health::SaveHealth::register(&config.storage.data_dir),
+        inbox: Mutex::new(vec![
+            crate::inbox::Report::default();
+            config.folders.len().min(crate::inbox::MAX_FOLDERS)
+        ]),
         config,
         confirmations,
         saved: Mutex::new(HashMap::new()),
@@ -311,6 +318,7 @@ pub fn router_with_shutdown(
         mqtt_feed::start(settings, &app);
     }
     projects::watch(&app);
+    inbox::spawn(&app);
     spawn_expiry(&app);
     if announces {
         spawn_initialize(&app);
@@ -343,6 +351,7 @@ pub fn router_with_shutdown(
             post(projects::mark).layer(DefaultBodyLimit::max(8192)),
         )
         .route("/healthz", get(health))
+        .route("/api/v1/folders", get(inbox::list))
         .route("/", get(crate::farm_page::page))
         .route("/farm", get(crate::farm_page::page))
         .route("/farm.js", get(crate::farm_page::script))
@@ -559,6 +568,7 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
     if crate::camera::is_request(&request)
         || request.uri().path() == "/api/v1/statistics"
         || (request.uri().path() == "/metrics" && !app.config.metrics)
+        || (request.method() == Method::GET && request.uri().path() == "/api/v1/folders")
     {
         return next.run(request).await;
     }
@@ -1037,6 +1047,7 @@ async fn create_in(
     mut request: Request,
     folder: &Arc<job_folders::Unfinished>,
 ) -> Result<Job, Problem> {
+    let inbox_preparation = request.extensions().get::<inbox::Preparation>().cloned();
     let mut slicer = request.extensions_mut().remove::<slicer_upload::Form>();
     let content_type = request
         .headers()
@@ -1260,7 +1271,12 @@ async fn create_in(
         .backend
         .prepare(id, &path, &printer, options.clone())
         .await
-        .map_err(backend_error)?;
+        .map_err(|error| {
+            if let Some(marker) = &inbox_preparation {
+                marker.failed(&error);
+            }
+            backend_error(error)
+        })?;
     if let Some(filename) = filename {
         app.backend
             .history_source(id, &filename)
@@ -1656,6 +1672,8 @@ async fn history_summary(
     ))
 }
 
+#[path = "inbox/worker.rs"]
+mod inbox;
 #[path = "job_folders.rs"]
 mod job_folders;
 #[path = "plan_api.rs"]
@@ -1731,6 +1749,7 @@ mod coverage_tests {
             confirmations: Confirmations::new(None),
             saved: Mutex::new(HashMap::new()),
             queue: Mutex::new(Vec::new()),
+            inbox: Mutex::new(Vec::new()),
             uploads: Semaphore::new(1),
             runs: Semaphore::new(1),
         })

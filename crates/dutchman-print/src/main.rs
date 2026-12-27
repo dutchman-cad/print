@@ -135,6 +135,8 @@ enum Command {
     Project(project_cli::Flags),
     /// List the running server's jobs that are prepared and waiting.
     Jobs(queue_cli::JobsFlags),
+    /// Show the running service's watched folders without changing them.
+    Folders(queue_cli::FoldersFlags),
     /// List the preset names installed for each configured slicer. Runs no slicer.
     Profiles {
         /// List only this slicer from [slicers.<name>]; [slicer] is named `slicer`.
@@ -483,6 +485,9 @@ async fn run(args: Args) -> Result<(), CliError> {
     if let Command::Project(flags) = args.command {
         return project_cli::run(flags).await;
     }
+    if let Command::Folders(flags) = args.command {
+        return queue_cli::folders(flags).await;
+    }
     if let Command::Queue(flags) = args.command {
         return queue_cli::run(flags).await;
     }
@@ -787,6 +792,7 @@ async fn run(args: Args) -> Result<(), CliError> {
         let cameras = dutchman_print::camera::Cameras::new(&config);
         let mqtt = config.mqtt.clone();
         let projects_folder = config.projects.folder.clone();
+        let folders = config.folders.clone();
         let backend = Arc::new(Simulated::new(config, Arc::new(WallClock))?);
         let login = std::env::var("DUTCHMAN_PRINT_PASSWORD")
             .ok()
@@ -816,6 +822,7 @@ async fn run(args: Args) -> Result<(), CliError> {
 
             kept_files: Some(kept.clone()),
             projects_folder,
+            folders,
             ..Default::default()
         };
         settings.storage.data_dir = data_dir.clone();
@@ -1205,6 +1212,7 @@ async fn command(
             | Command::Project(_)
             | Command::Queue(_)
             | Command::Jobs(_)
+            | Command::Folders(_)
             | Command::Printers { .. }
             | Command::Profiles { .. }
             | Command::Serve { .. }
@@ -1542,6 +1550,7 @@ async fn real_command(
 
             kept_files: Some(kept.clone()),
             projects_folder,
+            folders: config.folders.clone(),
             ..Default::default()
         };
         settings.storage.data_dir = data.into();

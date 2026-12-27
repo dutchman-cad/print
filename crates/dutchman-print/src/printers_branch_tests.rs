@@ -31,6 +31,7 @@ fn empty() -> Printers {
         mqtt: None,
         messages: Vec::new(),
         notify: None,
+        folders: Vec::new(),
         slicer_upload: Default::default(),
         printers: vec![],
         server: Default::default(),

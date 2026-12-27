@@ -5347,3 +5347,35 @@ data refuses that job's Start while controls remain available. `doctor` checks s
 project records and links without changing them or displaying their contents. It caps
 its scan at 1,000 entries in projects and 100,000 in projects/links; larger directories
 need a private backup and review before their diagnosis can be complete.
+## Watched folders
+
+`serve` can add exports to the queue from up to eight configured `[[folders]]` tables.
+It is off without those tables. Each table has an existing absolute `path`, a configured
+`printer` id or `"any"`, optional `printer_profile`, `print_profile`, `filament_profile`
+and `copies` (1 to 100), and `done = "move"` (default) or `"keep"`.
+Run `config-check` to check folder paths, duplicates and access permissions. It checks
+against `DUTCHMAN_PRINT_DATA` or the default data folder; `serve` also checks the actual
+`--data-dir`. Shared-folder access produces a clear warning: anyone who can write there
+can add jobs, but cannot start them. Every print still requires a bed check and Start.
+See [Watched folders](farm.md#watched-folders) for a complete config, settling limits,
+duplicate rules, recovery, and permission guidance. Parent path links are allowed; the
+service resolves the folder at startup and after it returns from being missing. Its
+resolved location must stay separate from the private data folder and its parents.
+
+`folders` reads the running service's folder report and changes nothing. It takes
+`--server` (default `http://127.0.0.1:8730`), `--user` (default `dutchman`), and `--json`;
+it uses `DUTCHMAN_PRINT_PASSWORD` like `queue` and `jobs` and needs no config file:
+
+```sh
+dutchman-print folders
+dutchman-print folders --json
+```
+
+The report lists each folder number and name, its last successful look as Unix seconds,
+files waiting to settle or finish reading, temporary waiting reasons, recent queued files,
+refused names and reasons, and any folder problem. Temporary disk or service problems
+retry with growing pauses up to three minutes and do not create refusal notes. Reads
+continue while bytes arrive; five seconds without progress cancels a read when its disk
+responds. Other files and machine controls can proceed meanwhile. HTTP returns names only, never full folder paths. A queued report means a file
+was accepted, not that it has started or is still in the queue; use `queue list` for the
+current queue. A stalled folder or damaged inbox record does not hold up controls or shutdown.

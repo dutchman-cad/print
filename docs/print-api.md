@@ -46,6 +46,7 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `GET /api/v1/printers` | No body | 200, array of printer objects |
 | `GET /api/v1/printers/{id}/camera` | No body | 200, first complete JPEG or PNG picture; 404 without camera configuration, 503 without an available picture |
 | `GET /api/v1/printers/{id}/check` | No body | 200, read-only checklist report, described below |
+| `GET /api/v1/folders` | No body | 200, array of [watched folder](#watched-folders) reports, in config order |
 | `GET /api/v1/jobs` | Optional `printer` query field | 200, [prepared jobs that wait](#list-waiting-jobs), newest first |
 | `POST /api/v1/jobs` | Raw 3MF, raw STL, raw sliced G-code, or multipart; [plate preparation](#plate-preparation) accepts several model files | 201, prepared job object |
 | `GET /api/v1/jobs/{id}` | No body | 200, current job object |
@@ -2031,6 +2032,12 @@ does not say so, it adds “Nothing happened at the printer.”
 | Send this request with Content-Type: application/json, or without a body. | Nothing was sent |
 | Use this computer's IP address or its own name, set DUTCHMAN_PRINT_PASSWORD, or start the service with --public-origin for this address. | Nothing was sent |
 | Waiting for fresh Elegoo status. | Check `sent` |
+| An earlier import ended before its queue result was recorded. Check the queue. To request this part again, remove the export, let the folder notice, then save a new copy. | Check `sent` |
+| Cannot read or write the watched folder. Restore it and check its permissions. | Check `sent` |
+| The file changed while being read. Waiting for it to settle. | Check `sent` |
+| The watched folder is taking too long. Check its disk or network connection. | Check `sent` |
+
+
 
 
 #### Local spool record refusals
@@ -2159,6 +2166,13 @@ kept_files.rs a0800c1fba602c342a6bb6ed3274f312e55c0844a9f0fafce01b72e213cf7217
 kept_files.rs a6f6bc06e1fc63f7a30016ad82f0a6cfcc134ebfe04dc53d3230c19d1f27dac2
 kept_files.rs a9bb6d1411d2dd86c8496d9199596993be1b722715362d001e59fd23e2b591fb
 kept_files.rs b8b7fb3f1b2dde68a3c3a7dd9f7737146ab22b62f53d3e9ae3d69efe71edea37
+inbox/io.rs b2211fdff54c20599cc47e77a30f404c2f124ebac0cfedfce0f69f7a3cce6977
+inbox/worker.rs 0627b5cb32683f8b8d818bc53e922824cdf7ffd40153c596391ba3bce3cf5507
+inbox/worker.rs 24ebfdda158fff581b081bfa59e3c1d64e3dedf3db90c7fd6d9da98069dbf80a
+inbox/worker.rs 6ace4e0fc329b93c400e12eb401a984ece5dc5d638d3d9504cb70c8f6f306419
+inbox/worker.rs 5dcdd32ba642e8063ac58465ee9eac6fb38ac08b9f35fd7980e466dadf2000f9
+inbox/worker.rs c53fa98519e9dff80e0215f2011f14fd0b1f4b1075e2e18b82e6b360327695bf
+inbox/worker.rs ed69a9eee590110918cb094b0afe5df423ddf894ba8ab5dc4540d981edd6304d
 moonraker.rs 1027ad564d3a9b2d878fa5171af55067b4c1fbec1cd13e0a27b2f353257347e8
 moonraker.rs 15906f0b3d763ed871bf422b59f04f6bf7d43cdc090443f37eb8085fd148c99d
 moonraker.rs 23bf23fc423272e282698e17e8c66106fa69a1d8619e7904d368c8fc2d4939e0
@@ -3306,3 +3320,61 @@ File kinds are `state`, `job files`, `configuration`, and `unrecognized`. Unknow
 in the index are ignored. Absolute paths, traversal, links, duplicate names (including
 case differences), unsupported container versions, oversized payloads, trailing bytes,
 and wrong hashes are refused before restore writes any file.
+## Watched folders
+
+`GET /api/v1/folders` returns an array of watched folder reports in config order. No body
+or confirmation is needed. It uses the service's normal authentication and origin checks.
+There are no mutation routes. With no `[[folders]]` config tables it returns `[]`.
+The response is cached and never reads an export folder or a printer. It remains readable
+when private saved jobs or inbox state cannot be read. Folder paths are never returned.
+Folder ingestion uses the same preparation and queue-add checks, limits and history as
+manual queue ingestion. It sends no Start, confirmation, or bed-clear acknowledgement.
+
+### Watched folder fields
+
+| Field | Meaning |
+|---|---|
+| `folder` | One-based config-order number for this service configuration |
+| `name` | Folder name only, without its parent path |
+| `last_look` | Optional Unix seconds of the last completed folder listing; absent before a successful look |
+| `waiting` | Array of file names settling, reading, or waiting to retry a temporary failure; checked afresh after restart |
+| `waiting_reasons` | Optional array of file names and current reading or temporary retry reasons; absent when empty. Each element has `name` and `reason` as described below |
+| `queued` | Array of recently accepted file names, including persisted receipts; acceptance does not mean a job has started or remains in the queue |
+| `refused` | Array of refused file names and reasons, described below |
+| `message` | Optional current folder problem and next step; absent when the folder is available |
+
+### Watched folder waiting reason fields
+
+| Field | Meaning |
+|---|---|
+| `name` | File name only |
+| `reason` | Current read or temporary failure reason and next step; retries use growing pauses from three seconds up to three minutes, without a refusal note |
+
+### Watched folder refusal fields
+
+| Field | Meaning |
+|---|---|
+| `name` | File name only |
+| `reason` | Why the file was refused and what to do next; retried when size or modification time changes |
+
+Each look examines at most 4,096 directory entries, accepts at most 256 files, and never
+recurses. Listing keeps a two-second deadline. Up to four independent reads per folder
+continue while bytes arrive and cancel after five seconds without progress, without
+waiting for a blocked disk thread to exit. Completed reads supply size, time and file
+identity checks for moving, without another content read. Files are capped at the smaller of the upload limit and 200 MiB. A folder keeps
+at most 1,024 private records and 2 MiB of serialized state. Duplicate receipts use the
+original name and content hash, including across restarts and failed moves. The private
+record name uses the resolved folder path, so aliases to the same folder share receipts. Moving an
+export re-arms its name for an intentional new copy. With `done = "keep"`, removal must be
+observed before the same name and contents count as a new copy. Damaged or unreadable state
+stops that folder's imports; it never disables machine controls. See
+[Watched folders](farm.md#watched-folders) for configuration and recovery.
+
+### Watched folder config-check notes
+
+The local `config-check --json` report adds this optional field. Notes do not make the
+configuration invalid; missing folders, duplicate paths, and data-folder overlap do.
+
+| Field | Meaning |
+|---|---|
+| `folder_notes` | Optional array of access-permission notes for watched folders; absent when there are no notes. Anyone with write access can add jobs, but cannot start them |

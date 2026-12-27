@@ -686,3 +686,63 @@ pub(super) async fn again(flags: AgainFlags) -> Result<(), CliError> {
     }
     Ok(())
 }
+
+#[derive(Args)]
+pub(super) struct FoldersFlags {
+    #[arg(long, default_value = SERVER)]
+    server: String,
+    #[arg(long, default_value = USER)]
+    user: String,
+    #[arg(long)]
+    json: bool,
+}
+pub(super) async fn folders(flags: FoldersFlags) -> Result<(), CliError> {
+    let reply = Client {
+        server: flags.server,
+        user: flags.user,
+    }
+    .json(Method::GET, "/api/v1/folders", Value::Null, false)
+    .await?;
+    if flags.json {
+        return output(&reply).map_err(Into::into);
+    }
+    let reports: Vec<dutchman_print::inbox::Report> = serde_json::from_value(reply)
+        .map_err(|_| "Cannot read the folder report. Try folders --json.")?;
+    let mut text = String::new();
+    for report in reports {
+        text.push_str(&format!(
+            "{}: {} (last look: {})\n",
+            report.folder,
+            dutchman_print::terminal_line(&report.name),
+            report
+                .last_look
+                .map_or("not checked yet".into(), |t| t.to_string())
+        ));
+        for (state, files) in [("waiting", report.waiting), ("queued", report.queued)] {
+            for name in files {
+                let reason = report
+                    .waiting_reasons
+                    .iter()
+                    .find(|r| state == "waiting" && r.name == name)
+                    .map_or(String::new(), |r| {
+                        format!(": {}", dutchman_print::terminal_line(&r.reason))
+                    });
+                text.push_str(&format!(
+                    "  {state}: {}{reason}\n",
+                    dutchman_print::terminal_line(&name)
+                ));
+            }
+        }
+        for refusal in report.refused {
+            text.push_str(&format!(
+                "  refused: {}: {}\n",
+                dutchman_print::terminal_line(&refusal.name),
+                dutchman_print::terminal_line(&refusal.reason)
+            ));
+        }
+        if let Some(message) = report.message {
+            text.push_str(&format!("  {}\n", dutchman_print::terminal_line(&message)));
+        }
+    }
+    show(&text)
+}

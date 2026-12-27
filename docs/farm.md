@@ -751,3 +751,100 @@ otherwise stop the service and try again. Config inclusion is optional and remov
 credentials. Keep external slicer profiles and service credentials separately. Restore
 into a new or empty data folder, turn off the old service before moving, and check every
 bed again. Restore sends no printer commands and never retries an uncertain Start.
+## Watched folders
+
+A watched folder adds exported files to the queue while `serve` runs. It never starts a
+print. Anyone who can write to the folder can add jobs, but cannot start them. Restrict
+write access to people you trust, and keep the service password private.
+
+Create an export folder before adding it to the config. Use an absolute path separate
+from the private data folder. Links in parent paths, such as `/home` on Fedora Atomic
+or `/var` on macOS, are allowed. The export folder itself may be a link only when its
+resolved location stays separate from the private data folder and its parents. The
+service resolves the path at startup and after a missing folder returns, then opens
+the resolved path without following links. Different paths to the same folder use
+the same private record; list that folder only once. This complete example uses a demo
+printer and contacts no printer; replace the export path with a folder on your computer.
+On Windows, use a drive-qualified path such as `C:/PrintExports` instead:
+
+```toml
+[backend]
+kind = "simulated"
+
+[[printers]]
+id = "demo"
+name = "Demo printer"
+model = "Example"
+
+[[folders]]
+path = "/home/operator/print-exports"
+printer = "demo"
+copies = 1
+done = "move"
+```
+
+Check it with `dutchman-print --config config.toml config-check`, then run
+`dutchman-print --config config.toml serve --data-dir /home/operator/print-data`.
+Use the same private data folder after every restart. An export folder inside that folder,
+or containing it, is refused. `config-check` uses `DUTCHMAN_PRINT_DATA` or the default data
+folder; the running service also checks the actual `--data-dir`.
+
+There are no watchers unless the config contains `[[folders]]`. At most eight folders can
+be watched. `printer` is a configured printer id or `"any"`. With `"any"`, the first
+configured printer that supports queue preparation supplies the initial preparation; the
+usual queue compatibility checks still apply. Optional `printer_profile`, `print_profile`,
+and `filament_profile` select slicer presets. Optional `copies` is 1 to 100. Leave profiles
+out for already sliced files. Every copy still needs its own bed check and confirmed Start.
+
+Save a 3MF, STL, G-code, or binary G-code file accepted by `queue add` into the folder.
+The service looks about every three seconds. It waits for two looks with unchanged size
+and modification time, then opens and checks the file. A file that changes while read
+waits again. Reading runs separately from listing: a large file stays waiting while
+bytes arrive, and other files can still be queued. A read with no progress for five
+seconds stops accepting bytes when the disk responds; a blocked disk read never holds
+up service shutdown. At most four reads per folder can be in progress, including blocked
+reads. Exporting under a temporary name and renaming when complete gives the clearest
+handoff: no size-and-time check can tell whether a paused copy will resume later.
+Hidden names, names starting with `~`, `tmp`, or `temporary`, temporary extensions, links, and subfolders are
+ignored. Names must be at most 196 bytes. Each look examines at most 4,096 directory
+entries and accepts at most 256 files. A larger folder waits with a message asking you to
+split it. Files are limited to the smaller of the upload limit and 200 MiB, and all normal
+upload, preparation, queue, and storage limits still apply.
+
+With `done = "move"` (the default), accepted files move into a `queued` subfolder with a
+unique prefix so an earlier export is never overwritten. With `done = "keep"`, they stay
+in place. A private record remembers the content hash and original name across restarts.
+An unchanged file is not added twice, even if moving it fails or the service stops after
+saving the queue but before moving it. If an interrupted import has no queue entry,
+Print refuses it for review rather than guessing whether to add it again. Check the queue,
+remove the export, let a successful look notice, then save a new copy if needed. A new copy saved after the previous one was moved
+counts as a new request, even with the same name and contents. With `"keep"`, unchanged
+contents with the same name stay deduplicated; remove the old export, allow a successful
+look to notice it is gone, then save it again, or give the new copy a different name.
+When a drive isn't mounted, its folder looks empty; Print notices that it is a different folder
+and does not count your exports as removed.
+Previously unseen contents count as a new export. Keep at most 1,024 retained records per folder;
+older moved exports can leave the record, while exports still present are protected.
+
+A file that is still open for export, a busy service, an unavailable preparation printer
+list, or a full disk leaves the file waiting with its reason in `folders`. Temporary
+failures retry after growing pauses from three seconds up to three minutes, without a
+`.not-queued.txt` note. Waiting and retry delays are checked afresh after a restart.
+An explicit busy queue response can retry the same prepared job; an uncertain queue save
+still needs the recovery checks above.
+
+A permanently refused file, such as a damaged or oversized export or a file refused by
+the slicer, stays in place. Its reason is written beside it as
+`<name>.not-queued.txt` and reported once in the service messages. The file is tried again
+when its size or modification time changes. Folder problems are reported when they change
+and when access returns. Folder listing and file reads have separate filesystem threads and cannot hold
+up controls, other folders, or service shutdown. Damaged private inbox state stops imports
+from that folder: restore a valid backup before importing again. Never delete its record
+while old exports remain in place, since doing so removes duplicate protection.
+
+Use `dutchman-print folders` or `dutchman-print folders --json` to read folder names, the
+last successful look, waiting files, recent queued files, refusals, and folder problems.
+The report survives restarts through the private records, except for waiting files and their reasons, which
+are checked afresh. It cannot change anything. The HTTP route `GET /api/v1/folders` uses
+folder numbers and names, without full paths. To print a queued export, follow the same
+[bed check and dispatch](#3-check-the-bed-and-dispatch) steps as for any other queue entry.

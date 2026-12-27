@@ -3003,6 +3003,7 @@ mod locking_tests {
             mqtt: None,
             messages: Vec::new(),
             notify: None,
+            folders: Vec::new(),
             slicer_upload: Default::default(),
             printers: Vec::new(),
             server: Default::default(),

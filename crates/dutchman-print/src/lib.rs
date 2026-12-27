@@ -52,6 +52,7 @@ pub mod history;
 mod history_export;
 mod history_pending;
 mod identical;
+pub mod inbox;
 pub mod init;
 pub mod inspect;
 
