@@ -1,6 +1,8 @@
 //! Opening the desktop app never performs a machine action.
 mod browser;
+mod demo_jobs;
 pub(crate) mod files;
+pub(crate) mod printer_form;
 #[cfg(test)]
 mod tests;
 pub(crate) mod update;
@@ -19,6 +21,7 @@ pub struct Session {
     pub(crate) quit: tokio::sync::watch::Sender<bool>,
     pub(crate) active: AtomicUsize,
     pub(crate) demo_config: Option<PathBuf>,
+    pub(crate) printer_form: Option<Arc<printer_form::Form>>,
     /// Tells openers whose service this is. It is no secret and gives no access.
     pub(crate) id: String,
     pub(crate) updates: update::Updates,
@@ -34,6 +37,7 @@ impl Session {
                 quit,
                 active: AtomicUsize::new(0),
                 demo_config,
+                printer_form: None,
                 id,
                 updates: Default::default(),
             }),
@@ -213,30 +217,77 @@ async fn startup_lock(data: &std::path::Path) -> Result<std::fs::File, String> {
 struct Opened {
     address: SocketAddr,
     server: Option<tokio::task::JoinHandle<Result<(), std::io::Error>>>,
+    form: Option<Arc<printer_form::Form>>,
 }
 
 async fn run(options: &Options, data: PathBuf) -> Result<(), String> {
-    let opened = start(options.config.clone(), data, options.first_port).await?;
-    if options.show {
-        show(opened.address).await;
-    }
-    if let Some(server) = opened.server {
+    let mut form: Option<Arc<printer_form::Form>> = None;
+    let mut show_page = options.show;
+    let mut service_port = options.first_port;
+    loop {
+        let opened = match start_with(
+            options.config.clone(),
+            data.clone(),
+            service_port,
+            form.clone(),
+        )
+        .await
+        {
+            Ok(opened) => opened,
+            Err(error) => {
+                let Some(saved) = &form else {
+                    return Err(error);
+                };
+                saved.recover(&error).await?;
+                start_with(
+                    options.config.clone(),
+                    data.clone(),
+                    service_port,
+                    form.clone(),
+                )
+                .await?
+            }
+        };
+        service_port = opened.address.port();
+        if show_page {
+            show(opened.address).await;
+            show_page = false;
+        }
+        let Some(server) = opened.server else {
+            break;
+        };
+        if let Some(saved) = &opened.form {
+            saved.started().await;
+        }
         server
             .await
-            .map_err(|_| {
-                "Dutchman Print stopped unexpectedly. Open it again and check app.log.".to_owned()
-            })?
-            .map_err(|_| {
-                "Dutchman Print stopped unexpectedly. Open it again and check app.log.".to_owned()
-            })?;
+            .map_err(|_| "Dutchman Print stopped unexpectedly. Open it again and check app.log.")?
+            .map_err(|_| "Dutchman Print stopped unexpectedly. Open it again and check app.log.")?;
+        form = opened.form;
+        if !form
+            .as_ref()
+            .is_some_and(|saved| saved.restart.swap(false, Ordering::SeqCst))
+        {
+            break;
+        }
     }
     Ok(())
 }
 
+#[cfg(test)]
 async fn start(
     config_path: Option<PathBuf>,
     data: PathBuf,
     first_port: u16,
+) -> Result<Opened, String> {
+    start_with(config_path, data, first_port, None).await
+}
+
+async fn start_with(
+    config_path: Option<PathBuf>,
+    data: PathBuf,
+    first_port: u16,
+    saved_form: Option<Arc<printer_form::Form>>,
 ) -> Result<Opened, String> {
     files::private_dir(&data)?;
     let startup = startup_lock(&data).await?;
@@ -252,6 +303,7 @@ async fn start(
             return Ok(Opened {
                 address,
                 server: None,
+                form: None,
             });
         }
     }
@@ -281,6 +333,9 @@ async fn start(
     let service_lock = held.map_err(|_| format!("Another service is using {}. Open its address in your browser, or quit it before opening Dutchman Print again.", data.display()))?;
     let mut bound = None;
     for port in ports(first_port) {
+        if saved_form.is_some() && port != first_port {
+            break;
+        }
         if let Ok(listener) = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
             bound = Some(listener);
             break;
@@ -295,7 +350,8 @@ async fn start(
     let check_for_updates = config.server.app.check_for_updates;
     let slicer_upload = crate::slicer_upload::Keys::new(&config);
     let notify = crate::notify::Settings::from_config(&config);
-    let backend: Arc<dyn crate::backend::Backend> = if config.backend.kind == "printers" {
+    let real = config.backend.kind == "printers";
+    let backend: Arc<dyn crate::backend::Backend> = if real {
         Arc::new(crate::printers::Printers::new(config).map_err(|_| setup_error(&path))?)
     } else {
         Arc::new(
@@ -303,7 +359,35 @@ async fn start(
                 .map_err(|_| setup_error(&path))?,
         )
     };
-    let (session, mut quit) = Session::new(demo, id);
+    // Also after a quit instead of a restart, so it goes by the files and not by the form.
+    let aside = if real {
+        demo_jobs::set_aside(&data)?
+    } else {
+        None
+    };
+    if saved_form.is_some() {
+        // Fail before publishing a new listener if the backend cannot restore the saved jobs.
+        // Restoration reconciles state; it never repeats an uncertain start.
+        let restored = tokio::time::timeout(
+            Duration::from_secs(30),
+            backend.restore_jobs(&data.join("jobs.json")),
+        )
+        .await;
+        if !matches!(restored, Ok(Ok(()))) {
+            if let Some(aside) = aside {
+                aside.put_back()?;
+            }
+            return Err("Cannot restore saved jobs with the saved printer settings.".into());
+        }
+    }
+    let form = match saved_form {
+        Some(form) => form,
+        None => printer_form::Form::new(path.clone())?,
+    };
+    let (mut session, mut quit) = Session::new(demo, id);
+    if let Some(session) = Arc::get_mut(&mut session) {
+        session.printer_form = Some(form.clone());
+    }
     let mut settings = crate::ServerConfig {
         app: Some(session.clone()),
         slicer_upload,
@@ -328,6 +412,7 @@ async fn start(
     Ok(Opened {
         address,
         server: Some(server),
+        form: Some(form),
     })
 }
 

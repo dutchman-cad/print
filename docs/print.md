@@ -848,11 +848,45 @@ On first open, Print uses the existing config chosen by `--config`,
 config was selected and the default file is absent, it creates a private config
 there with one printer named **Try it out (simulated)**. This needs no printer,
 slicer, account, or download. An explicitly selected missing or damaged config is
-reported, never replaced. The page shows the config's full path and the setup
-command. To replace the demo with your own printer, run
-`dutchman-print --config config.toml init --force` with that full path in place of
-config.toml, answer the setup questions, then quit Print and open it again.
-This replaces the demo config; `init --add` cannot mix simulated and real printers.
+reported, never replaced.
+
+Choose **Add your own printer** on the app page. **Find printers on my network**
+asks for announcements only when clicked, using the `find` command's four-second
+search and size limits. Choose a result by name, kind, and address, or choose
+**Enter it myself**. Every kind of real printer supported by `init` is listed. The fields explain
+where to find the printer's key, password, serial, access code, and other settings.
+Secrets stay in password inputs and are never returned by the setup API.
+Bambu also needs an independently checked certificate SHA-256 fingerprint.
+**Read printer certificate** reads it without logging in; compare it through an
+independent trusted source before choosing **Use this certificate after checking it**.
+
+**Check the connection** reads status once through the selected backend, with a
+15-second limit. It does not authorize any machine action or confirm the bed is
+clear. Saving is possible without a successful check. The form sets up printers
+for files that are already sliced; existing slicers and other printers are kept.
+The full config path appears beside the form. Save uses `init --add`'s private,
+whole-file replacement and refuses if the file changed while the form was open
+or the file or folder cannot be changed safely.
+
+The current config format cannot mix simulated and real printers. To add the first
+real printer in place of the untouched first-open demo, leave **Remove the
+simulated printer** selected. This is off while there are unfinished jobs or queue
+entries, or saved state cannot be read. The demo's finished jobs and history are
+moved to a `simulated-jobs-*` folder in the data folder; nothing is deleted. A customized simulated config is preserved and
+requires a separate config for real printers. Existing real-printer configs accept
+another real printer without replacing any other printer or comments.
+
+After saving, the page says **Starting again with your printer...**, and reconnects
+automatically. Print drains accepted requests and starts the same service again
+with the saved config. Running prints go on; this step never starts, cancels,
+stops, pauses, or heats a printer. If an action is still going out, Print stays
+running and the saved printer is used after the next start. Read that action's
+result, then use **Restart Print** to retry only the service restart. If the new
+service cannot start or restore its jobs, Print restores the previous config text
+and starts with it; the page identifies the printer that was not added and why.
+Rollback refuses to overwrite a config changed by another program. The rollback
+checkpoint is held in memory until restart, not across a forced process exit.
+`serve` does not provide these setup routes.
 
 The app keeps jobs and its bounded private app.log in your own data folder:
 
@@ -1484,6 +1518,7 @@ the pending Start from being sent.
 | `history.jsonl` | Finished-job or bed-clear record; bounded journal compaction | None until a record is available; failed history storage can be retried by polling |
 | `app.id` | Once, the first time the app opens with this data folder | None |
 | `app-update.json` | App-only update attempt, at most once every 24 hours; saved before the request and after its result | No writes between checks; none when checks are off |
+| `simulated-jobs-*/*` | The app starts with real printers while the saved jobs are the demo's: they are moved here, once | None |
 | `app.log` | The app's own messages, within a size limit | Only when there is something to say |
 | `open-error-*.html` | The app could not open | None |
 | `history.lock`, `serve.lock`, `open.lock` | Open/create for exclusive access | No periodic content writes |

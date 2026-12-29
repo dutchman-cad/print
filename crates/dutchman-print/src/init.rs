@@ -411,15 +411,16 @@ pub fn run(mut flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
 }
 
 /// The config `--add` appends to, as it was when read.
-struct Existing {
+#[derive(Clone)]
+pub(crate) struct Existing {
     /// The file itself, so a link to it stays a link.
     target: PathBuf,
-    text: String,
-    config: crate::config::Config,
+    pub(crate) text: String,
+    pub(crate) config: crate::config::Config,
 }
 
 impl Existing {
-    fn read(path: &Path) -> Result<Self, String> {
+    pub(crate) fn read(path: &Path) -> Result<Self, String> {
         let shown = path.display();
         if std::fs::symlink_metadata(path)
             .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
@@ -445,13 +446,29 @@ impl Existing {
     }
 
     /// Puts `text` in place whole, with the file's mode, unless the file changed since `read`.
-    fn replace(&self, path: &Path, text: &str) -> Result<(), String> {
+    pub(crate) fn replace(&self, path: &Path, text: &str) -> Result<(), String> {
         let shown = path.display();
         let changed = || {
             format!(
                 "{shown} changed while init was running, so it was not replaced. Run init --add again."
             )
         };
+        let parent = self
+            .target
+            .parent()
+            .ok_or("The config has no parent folder.")?;
+        if std::fs::metadata(parent)
+            .map_err(|_| "Cannot read the config folder.")?
+            .permissions()
+            .readonly()
+        {
+            return Err(
+                "The config folder is read-only. Change its permissions before trying again."
+                    .into(),
+            );
+        }
+        // Refuse a config whose permissions changed since the first read.
+        crate::config::Config::load(path)?;
         let staged = staged_path(&self.target);
         // Dropping `pending` removes the staged file, only if this run created it.
         let result = Pending::create(&staged, text).and_then(|pending| {
@@ -460,7 +477,9 @@ impl Existing {
                 pending.path(),
                 std::fs::metadata(&self.target)?.permissions(),
             )?;
-            if read_bounded(&self.target)? != self.text.as_bytes() {
+            if std::fs::canonicalize(path)? != self.target
+                || read_bounded(&self.target)? != self.text.as_bytes()
+            {
                 return Ok(false);
             }
             pending.rename(&self.target)?;
@@ -471,6 +490,16 @@ impl Existing {
             Ok(false) => Err(changed()),
             Err(err) => Err(format!("Cannot write {shown}: {err}")),
         }
+    }
+
+    /// A new in-memory snapshot of a validated replacement, without a second disk read.
+    pub(crate) fn rewritten(&self, text: String) -> Result<Self, String> {
+        let config = crate::config::Config::from_text(&text, None)?;
+        Ok(Self {
+            target: self.target.clone(),
+            text,
+            config,
+        })
     }
 
     /// The first of `base`, `base 2`, and so on that no printer is named.
@@ -1117,6 +1146,11 @@ fn check_flags(flags: &Flags, kind: &Kind) -> Result<(), String> {
 /// Gathers answers from flags and, when `ask` is given, questions; returns checked config text.
 pub fn build(flags: &Flags, ask: Option<&mut dyn Ask>) -> Result<Setup, String> {
     build_onto(flags, ask, None, &read_certificate)
+}
+
+/// The app uses the same questions, renderer, loader and private replacement as init.
+pub(crate) fn app_build(flags: &Flags, existing: &Existing) -> Result<Setup, String> {
+    build_onto(flags, None, Some(existing), &read_certificate)
 }
 
 /// `build`, or with `existing` the same file with one printer appended.
