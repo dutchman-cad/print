@@ -35,7 +35,7 @@
   };
   const field = (name, label, help, type = "text", options) => {
     const row = document.createElement("div");
-    row.className = "printer-field";
+    row.className = type === "checkbox" ? "printer-field wide" : "printer-field";
     const caption = document.createElement("label");
     caption.htmlFor = `printer-${name}`;
     caption.textContent = label;
@@ -50,10 +50,14 @@
     const hint = document.createElement("p");
     hint.id = `${input.id}-help`; hint.className = "quiet"; hint.textContent = help;
     input.setAttribute("aria-describedby", hint.id);
-    row.append(caption, input, hint); fields.append(row); inputs.set(name, input);
+    if (type === "checkbox") {
+      caption.className = "check"; caption.textContent = "";
+      caption.append(input, label); row.append(caption, hint);
+    } else row.append(caption, input, hint);
+    fields.append(row); inputs.set(name, input);
     return input;
   };
-  const button = (label, action) => {
+  const button = (label, action, place = fields) => {
     const button = document.createElement("button");
     button.type = "button"; button.textContent = label;
     button.addEventListener("click", async () => {
@@ -61,7 +65,8 @@
       try { await action(); } catch (error) { result.textContent = error.message; }
       finally { button.disabled = false; }
     });
-    fields.append(button);
+    place.append(button);
+    return button;
   };
   const values = () => {
     const value = { revision: metadata.revision };
@@ -78,7 +83,9 @@
     choice.value = kind;
     choice.addEventListener("change", () => show(choice.value, { name: inputs.get("name").value, address: inputs.get("address")?.value || "" }));
     field("name", "Name", "Choose a name to recognize this printer in the farm.").value = preset.name || "";
-    field("address", "Address", "Find the IP address in the printer's network settings. Web services use http:// or https://; Bambu, Elegoo and Snapmaker 2.0/J1 use a host without a scheme or port.").value = preset.address || "";
+    field("address", "Address", ["bambu", "elegoo-sdcp", "snapmaker-2", "snapmaker-j1"].includes(kind)
+      ? "The printer's IP address, for example 192.168.1.50. Find it in the printer's network settings."
+      : "The address you open in a browser, for example http://192.168.1.50. Find it in the printer's network settings.").value = preset.address || "";
     if (["prusalink", "octoprint", "moonraker", "snapmaker-u1", "repetier"].includes(kind)) {
       const help = {
         prusalink: "On MINI: Settings > Network > PrusaLink > Current API Key. Pi setups show it in Prusa Connect Settings. Use a key or user and password.",
@@ -116,18 +123,21 @@
     note.textContent = "Connection not checked for these settings. You can save without checking. Saving never authorizes a print.";
     fields.append(note);
     for (const input of inputs.values()) input.addEventListener("input", () => { note.textContent = "Connection not checked for these settings. You can save without checking."; });
-    button("Check the connection", async () => {
+    const actions = document.createElement("div");
+    actions.className = "wide"; fields.append(actions);
+    const check = () => button("Check the connection", async () => {
       const reply = await call("/app/printers/check", values());
       result.textContent = reply.message;
       note.textContent = reply.checked ? "Connection checked once. A fresh status and the usual confirmations are still required for any machine action." : "No successful connection check for these settings. You can still save.";
-    });
+    }, actions);
     button("Save printer", async () => {
       const reply = await call("/app/printers/save", values());
       result.textContent = reply.message;
       for (const input of inputs.values()) if (input.type === "password") input.value = "";
       fields.hidden = true; restart.hidden = false;
       await startAgain();
-    });
+    }, actions).className = "primary";
+    check();
     inputs.get("name").focus();
   };
   const reconnect = async () => {
@@ -171,6 +181,9 @@
     } catch (error) { result.textContent = error.message; }
     finally { find.disabled = false; }
   });
-  // Reading local metadata does not discover or contact a printer.
-  load().catch((error) => { result.textContent = error.message; });
+  byId("open-setup").addEventListener("click", () => { section.hidden = false; byId("add-printer").focus(); });
+  // Reading local metadata does not discover or contact a printer. A saved printer's news
+  // must be seen, so it opens the section.
+  load().then(() => { if (metadata.message || metadata.pending_restart) section.hidden = false; })
+    .catch((error) => { section.hidden = false; result.textContent = error.message; });
 })();
