@@ -49,9 +49,16 @@ function Install([string]$version, [string[]]$extra = @(), [int]$expected = 0) {
         "/LOG=`"$work\install-$version.log`"") + $extra) $expected
 }
 function Uninstall([string[]]$extra = @(), [int]$expected = 0) {
-    # /SILENT keeps the original uninstaller process waiting for its child.
-    Run (Join-Path $install 'unins000.exe') (@('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
+    # Start what Windows starts from its list of installed apps: the name can count up from unins000.
+    $entry = $registry.OpenSubKey($keyName)
+    Assert ($null -ne $entry) 'Nothing to uninstall is registered'
+    try { $program = ([string]$entry.GetValue('UninstallString')).Trim('"') } finally { $entry.Dispose() }
+    Run $program (@('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
         "/LOG=`"$work\uninstall.log`"") + $extra) $expected
+    if ($expected -ne 0) { return }
+    # The uninstaller removes itself last, shortly after its first process has ended.
+    for ($i = 0; $i -lt 100 -and (Test-Path $program); $i++) { Start-Sleep -Milliseconds 100 }
+    Assert (-not (Test-Path $install)) "Uninstall left files: $(Get-ChildItem $install -Name -ErrorAction SilentlyContinue)"
 }
 function CheckInstalled([string]$version) {
     foreach ($name in @('dutchman-print.exe', 'dutchman-print-app.exe', 'LICENSE', 'NOTICE',
