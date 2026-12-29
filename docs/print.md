@@ -850,7 +850,13 @@ there with one printer named **Try it out (simulated)**. This needs no printer,
 slicer, account, or download. An explicitly selected missing or damaged config is
 reported, never replaced.
 
-Choose **Add your own printer** on the app page. **Find printers on my network**
+The top of the page links to printing from SolidCraft and from a slicer's Upload button.
+While the simulated printer is the only one, **Try a demo print** runs a one-minute print on
+it, from preparing a small built-in file to the history entry. Your click stands for the bed
+check, because a simulated bed has nothing on it. The service refuses the demo for any real
+printer.
+
+Choose **Add a printer** on the app page. **Find printers on my network**
 asks for announcements only when clicked, using the `find` command's four-second
 search and size limits. Choose a result by name, kind, and address, or choose
 **Enter it myself**. Every kind of real printer supported by `init` is listed. The fields explain
@@ -864,7 +870,7 @@ independent trusted source before choosing **Use this certificate after checking
 15-second limit. It does not authorize any machine action or confirm the bed is
 clear. Saving is possible without a successful check. The form sets up printers
 for files that are already sliced; existing slicers and other printers are kept.
-The full config path appears beside the form. Save uses `init --add`'s private,
+The full config path is under **Details** below the form. Save uses `init --add`'s private,
 whole-file replacement and refuses if the file changed while the form was open
 or the file or folder cannot be changed safely.
 
@@ -872,8 +878,9 @@ The current config format cannot mix simulated and real printers. To add the fir
 real printer in place of the untouched first-open demo, leave **Remove the
 simulated printer** selected. This is off while there are unfinished jobs or queue
 entries, or saved state cannot be read. The demo's finished jobs and history are
-moved to a `simulated-jobs-*` folder in the data folder; nothing is deleted. A customized simulated config is preserved and
-requires a separate config for real printers. Existing real-printer configs accept
+moved to a `simulated-jobs-*` folder in the data folder; nothing is deleted. History
+that also has a real printer's prints stays where it is. A customized simulated
+config is preserved and requires a separate config for real printers. Existing real-printer configs accept
 another real printer without replacing any other printer or comments.
 
 After saving, the page says **Starting again with your printer...**, and reconnects
@@ -930,8 +937,10 @@ Print never downloads or installs an update itself. **Not now** hides that versi
 browser, using localStorage when available. About shows the last check time and quietly says
 if it could not check. A check cannot hold up Stop, Cancel, the page, or quitting.
 
-To switch off update checks, add this table to your config, then quit and reopen Print
-(leave your existing backend and printer tables in place):
+To switch off update checks, clear **Check once a day for a new version** under About. It takes
+effect at once and is saved in your config, with everything else in the file unchanged. For a
+layout Print cannot change safely, the page says that the setting was not saved. By hand, add
+this table, then quit and reopen Print:
 
 ```text
 [app]
@@ -966,6 +975,15 @@ data folder, so opening or quitting yours leaves the other person's alone.
 |---|---|
 | `An action is still in progress. Wait for its result, then quit Dutchman Print again.` | Read the Start, Stop, Cancel, or other changing request's result, then use Quit again. |
 | `Use Quit Dutchman Print on this app's page and confirm it.` | Use the app page's Quit button and confirmation. |
+| `Use Try a demo print on this app's page.` | Use the app page's button. |
+| `The demo print is only for the simulated printer. Your printers were left alone.` | Prepare and start your own file instead. |
+| `A demo print is already starting.` | Wait for it to appear on the printer's card. |
+| `The simulated printer is not idle. Wait until its print is done.` | Wait, then try again. |
+| `The simulated printer is being removed. Wait for Print to start again.` | Wait until the page shows your own printer. |
+| `Use the update setting on this app's page.` | Use the box under About. |
+| `The update setting could not be read. Reload the page and try again.` | Reload the page. |
+| `A printer is saved for the next start. Use Restart Print, then change the update setting.` | Restart Print first. |
+| `The update setting was not saved. Check that the config file is valid and that you can write to it, then try again.` | Fix the file, or set `check_for_updates` in it by hand. |
 
 ## Commands
 
@@ -1948,7 +1966,8 @@ screen, in light and dark.
 
 **The page only shows; it cannot start, stop, pause, or clear anything.** To stop a print, use Stop on
 the printer, in SolidCraft, or run `dutchman-print stop PRINTER`. When you open Print as an app, the
-page also has a form to add printers; see [Open the app](#open-the-app).
+page also has a form to add printers and a demo print for the simulated printer, and the id is
+under **Details** on each card; see [Open the app](#open-the-app).
 
 It reads every 5 seconds while a printer prints and every 30 seconds otherwise, and not at all
 while its tab is hidden. Each open page makes the service read its printers that often. When the

@@ -300,8 +300,8 @@ class Node {
   }
 }
 
-async function open(t, answers) {
-  const nodes = {};
+async function open(t, answers, marks = {}) {
+  const nodes = { "printer-list": Object.assign(new Node("ul"), { dataset: marks }) };
   const requests = [];
   const waits = new Map();
   let last = 0;
@@ -394,6 +394,33 @@ test("the page shows a running print, the queue, and the history", async (t) => 
   assert.deepEqual(view.waits(), [5000]);
 });
 
+test("the app's page keeps the id under Details and asks for no check of a simulated bed", async (t) => {
+  const printer = {
+    id: "try-it-out", name: "Try it out", model: "Simulated printer", state: "idle",
+    needs_clearing: true, controls: ["clear"],
+  };
+  const answers = { "api/v1/printers": [printer], "api/v1/queue": [], [`api/v1/history?limit=10`]: [] };
+  const served = await open(t, answers);
+  const [plain] = served.nodes["printer-list"].children;
+  assert.match(plain.shown, /Needs a bed check/);
+  assert.equal(plain.all("details").length, 0);
+
+  const app = await open(t, answers, { app: "yes", simulated: "yes" });
+  const [card] = app.nodes["printer-list"].children;
+  assert.doesNotMatch(card.shown, /bed check/);
+  assert.equal(card.dataset.check, "no");
+  assert.match(app.nodes.summary.shown, /1 idle/);
+  assert.match(card.all("details")[0].shown, /Details.*Id: .*try-it-out/);
+  // A demo print asks for a look at once.
+  const before = app.requests.length;
+  app.document.on["dutchman-print-refresh"]();
+  await app.settle();
+  assert.ok(app.requests.length > before);
+  assert.ok(app.requests.every((request) => request.method === "GET"));
+
+  const real = await open(t, answers, { app: "yes" });
+  assert.match(real.nodes["printer-list"].children[0].shown, /Needs a bed check/);
+});
 test("the last picture stays when the service stops answering, and recovers", async (t) => {
   const answers = running();
   const view = await open(t, answers);
