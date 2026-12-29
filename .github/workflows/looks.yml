@@ -9,6 +9,7 @@ env:
   GH_TOKEN: ${{ github.token }}
 jobs:
   windows:
+    if: contains(github.event.head_commit.message, 'look at windows') || contains(github.event.head_commit.message, 'look at all')
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -26,6 +27,7 @@ jobs:
         if: always()
         with: {name: looks-windows, path: shots/}
   mac:
+    if: contains(github.event.head_commit.message, 'look at mac') || contains(github.event.head_commit.message, 'look at all')
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -36,6 +38,7 @@ jobs:
         if: always()
         with: {name: looks-mac, path: shots/}
   linux:
+    if: contains(github.event.head_commit.message, 'look at linux') || contains(github.event.head_commit.message, 'look at all')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

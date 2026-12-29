@@ -27,6 +27,9 @@ foreach ($name in 'dutchman-print.exe', 'dutchman-print-app.exe') {
 }
 Start-Process explorer.exe $folder; Start-Sleep 4; Shot '2-installed-folder'
 $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Dutchman Print.lnk'
+# Edge's own welcome pages would cover the page.
+New-Item -Force HKLM:\SOFTWARE\Policies\Microsoft\Edge | Out-Null
+Set-ItemProperty HKLM:\SOFTWARE\Policies\Microsoft\Edge HideFirstRunExperience 1 -Type DWord
 Start-Process $link
 $health = $null
 foreach ($i in 1..40) { Start-Sleep 1; $health = Health; if ($health) { break } }

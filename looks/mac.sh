@@ -12,7 +12,7 @@ for mode in light dark; do
   dark "$([ $mode = dark ] && echo true || echo false)"
   hdiutil attach "$dmg" -noverify | tail -1
   volume=$(ls -d /Volumes/Dutchman\ Print*)
-  open "$volume"; sleep 5
+  open "$volume"; sleep 15
   screencapture -x "shots/dmg-$mode.png"
   ls -la "$volume"
   if [ $mode = light ]; then cp -R "$volume/Dutchman Print.app" /Applications/; fi
@@ -26,7 +26,14 @@ lipo -archs "$app/Contents/MacOS/DutchmanPrint" "$app/Contents/Helpers/dutchman-
 open "$app"
 for i in $(seq 30); do health && break; sleep 1; done
 health; echo " after $i s"
-sleep 8; screencapture -x shots/first-open.png
+for at in 5 15 30 60; do sleep $((at - ${last:-0})); last=$at; screencapture -x "shots/first-open-$at.png"; done
+# The same machine with a plain page, to tell a slow machine from a page Safari cannot show.
+mkdir -p plain; echo '<!doctype html><title>Plain</title><h1>Plain page</h1>' > plain/index.html
+python3 -m http.server 8999 -d plain >/dev/null 2>&1 & plain=$!
+sleep 1; open http://127.0.0.1:8999/; sleep 10; screencapture -x shots/plain-10.png; sleep 20; screencapture -x shots/plain-30.png
+kill $plain
+sudo safaridriver --enable
+python3 looks/safari.py || echo "safaridriver failed"
 pgrep -fl DutchmanPrint
 first=$(pgrep -f 'DutchmanPrint.*--service')
 open "$app"; sleep 6
