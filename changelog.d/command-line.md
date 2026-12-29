@@ -12,7 +12,7 @@
   [job API](https://github.com/dutchman-cad/print/blob/main/docs/print-api.md). `service-file` writes the systemd, launchd, or
   Windows task file that keeps it running in the background.
 - The [farm page](https://github.com/dutchman-cad/print/blob/main/docs/print.md#farm-page) shows printers, progress, the queue, and recent
-  prints in a browser. It only shows; it cannot change anything.
+  prints in a browser. It never controls a printer.
 - Print can run a program of yours when a print finishes, fails, or is stopped, or when a printer
   needs attention. See [Notifications](https://github.com/dutchman-cad/print/blob/main/docs/print.md#notifications).
 - Scripts can ask for JSON output and rely on [exit codes](https://github.com/dutchman-cad/print/blob/main/docs/print.md#exit-codes).
