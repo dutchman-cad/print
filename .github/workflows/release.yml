@@ -108,6 +108,9 @@ jobs:
         run: |
           set -euo pipefail
           scripts/package-appimage.sh "$TARGET" "$VERSION"
+          # Files in the package carry the commit's time; without it they would date from 1970.
+          SOURCE_DATE_EPOCH="$(git -c safe.directory="$PWD" log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
           python3 scripts/package-deb.py "$TARGET" "$VERSION"
       - name: Build the Windows installer
         if: runner.os == 'Windows'
