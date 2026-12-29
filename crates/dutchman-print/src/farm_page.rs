@@ -44,6 +44,11 @@ pub(crate) async fn page_for(session: Option<&crate::app::Session>) -> Response 
             "</head>",
             "<script src=\"printer.js\" defer></script></head>",
         );
+        // The form is below the first screen, so the top of the page leads to it.
+        html = html.replace(
+            "</nav>",
+            "  <a href=\"#add-printer\">Add a printer</a>\n  </nav>",
+        );
     }
     html = html.replace("<main>", "<main><p id=\"update-news\" class=\"quiet\" role=\"status\" hidden><span id=\"update-title\"></span> <a id=\"update-link\" rel=\"noreferrer\">See what's new and download</a> <button id=\"update-dismiss\" type=\"button\">Not now</button></p>");
     let extra = format!(
