@@ -83,7 +83,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl git build-essential pkg-config python3
+          apt-get install -y --no-install-recommends ca-certificates curl git build-essential pkg-config python3 \
+            file squashfs-tools zsync
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -98,9 +99,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --release --locked -p dutchman-print --bin dutchman-print --target "$TARGET"
+          cargo build --release --locked -p dutchman-print --bin dutchman-print --bin dutchman-print-app --target "$TARGET"
           python3 scripts/license-notices.py "$TARGET"
           python3 scripts/package-release.py "$TARGET" "$VERSION"
+      - name: Build the AppImage and Debian package
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/package-appimage.sh "$TARGET" "$VERSION"
+          python3 scripts/package-deb.py "$TARGET" "$VERSION"
+      - name: Build the Windows installer
+        if: runner.os == 'Windows'
+        shell: bash
+        run: python3 scripts/windows-installer.py "$VERSION" "target/$TARGET/release"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dutchman-print-${{ matrix.target }}
@@ -132,10 +144,16 @@ jobs:
         run: |
           set -euo pipefail
           for target in aarch64-apple-darwin x86_64-apple-darwin; do
-            cargo build --release --locked -p dutchman-print --bin dutchman-print --target "$target"
+            cargo build --release --locked -p dutchman-print --bin dutchman-print --bin dutchman-print-app --target "$target"
             python3 scripts/license-notices.py "$target"
             python3 scripts/package-release.py "$target" "$VERSION"
           done
+      - name: Build the disk image
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/macos-dmg.sh "$VERSION" target/aarch64-apple-darwin/release \
+            target/x86_64-apple-darwin/release "dist/dutchman-print-$VERSION-macos-universal.dmg"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dutchman-print-macos
@@ -166,7 +184,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-notes
-      - name: Verify archives
+      - name: Verify archives and installers
         run: python3 scripts/package-release.py verify "$VERSION"
       - name: Create draft release
         shell: bash

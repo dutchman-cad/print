@@ -11,6 +11,13 @@ WORKFLOW = ROOT / ".github/workflows/release.yml"
 # Anything else in the job that can write could publish, replace, or tag.
 DRAFT_ACTIONS = {"actions/checkout", "actions/download-artifact"}
 DRAFT_GH = [("gh", "api"), ("gh", "release")]
+# Every installer is built before its job uploads dist.
+INSTALLERS = {
+    "build": ('scripts/package-appimage.sh "$TARGET" "$VERSION"',
+              'python3 scripts/package-deb.py "$TARGET" "$VERSION"',
+              'python3 scripts/windows-installer.py "$VERSION"'),
+    "macos": ('scripts/macos-dmg.sh "$VERSION"',),
+}
 # A candidate is always a pre-release and a final version never is.
 PRERELEASE = """
 prerelease=false
@@ -45,12 +52,21 @@ def check(text: str) -> None:
                 assert "--draft=" not in run
             if "cargo build" in run:
                 assert "--locked" in run.split()
+                # The installers carry the command line program and the one behind the icon.
+                assert "--bin dutchman-print --bin dutchman-print-app " in run, name
                 # Each target's license texts are written before its archive is packed.
                 assert re.search(r'^ *python3 scripts/license-notices\.py ("\$target")\n'
                                  r' *python3 scripts/package-release\.py \1 "\$VERSION"$',
                                  run, re.IGNORECASE | re.MULTILINE), name
             if "uses" in step and "upload-artifact" in step["uses"]:
                 assert step["with"]["overwrite"] == "true"
+    for name, commands in INSTALLERS.items():
+        steps = jobs[name]["steps"]
+        upload = [index for index, step in enumerate(steps) if "upload-artifact" in step.get("uses", "")]
+        before = "\n".join(step.get("run", "") for step in steps[:upload[-1]])
+        assert len(upload) == 1 and steps[upload[0]]["with"]["path"] == "dist/*"
+        for command in commands:
+            assert re.search("^ *" + re.escape(command), before, re.MULTILINE), command
     assert writes == creates == ["draft-release"]
     draft = jobs["draft-release"]
     assert set(draft["needs"]) == {"metadata", "build", "macos"}
@@ -72,7 +88,8 @@ def check(text: str) -> None:
     # Two settings and the flag with its value: nothing else sets or passes the flag.
     assert runs[1].count("prerelease") == 4 and "VERSION=" not in runs[1]
     targets = {item["target"] for item in jobs["build"]["strategy"]["matrix"]["include"]}
-    targets |= set(re.findall(r"[a-z0-9_]+-apple-darwin", jobs["macos"]["steps"][-2]["run"]))
+    packing = next(step for step in jobs["macos"]["steps"] if step.get("name") == "Build and package")
+    targets |= set(re.findall(r"[a-z0-9_]+-apple-darwin", packing["run"]))
     packaged = re.search(r"^TARGETS = \((.*?)^\)", (ROOT / "scripts/package-release.py").read_text(),
                          re.DOTALL | re.MULTILINE)
     assert targets == set(re.findall(r'"([^"]+)"', packaged[1])), targets

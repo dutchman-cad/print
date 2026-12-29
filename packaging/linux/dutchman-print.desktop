@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Dutchman Print
+GenericName=3D printer companion
+Comment=Prepare print jobs and open your local print farm
+Exec=dutchman-print-app
+Icon=dutchman-print
+Terminal=false
+Categories=Graphics;Engineering;
+StartupNotify=false

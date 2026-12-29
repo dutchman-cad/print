@@ -408,6 +408,9 @@ impl Notifier {
         }
         #[cfg(unix)]
         command.process_group(0);
+        // CREATE_NO_WINDOW keeps a configured console program hidden in app mode too.
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000);
         // Starting a program from a slow disk must not hold up the service or its shutdown.
         let runtime = tokio::runtime::Handle::current();
         let mut child = detached(move || {

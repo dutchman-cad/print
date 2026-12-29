@@ -283,6 +283,11 @@ function start(document, window) {
   const drawn = new WeakMap();
   let timer = 0;
   let reading = false;
+  let ended = false;
+  document.addEventListener("dutchman-print-quit", () => {
+    ended = true;
+    clearTimeout(timer);
+  });
   let historyTried = 0;
   let historyFor = "";
 
@@ -528,11 +533,12 @@ function start(document, window) {
   }
 
   async function refresh() {
-    if (reading) return;
+    if (reading || ended) return;
     reading = true;
     clearTimeout(timer);
     try {
       await Promise.all([update(printers, "api/v1/printers"), update(queue, "api/v1/queue")]);
+      if (ended) return;
       if (printers.problem && queue.problem) {
         // Nothing answers, so asking for more would only add waiting.
         history.problem = printers.problem;
@@ -547,7 +553,9 @@ function start(document, window) {
         await update(history, `api/v1/history?limit=${HISTORY_SHOWN}`);
         if (!history.problem) historyFor = now;
       }
+      if (ended) return;
       await updateNames();
+      if (ended) return;
       draw();
     } finally {
       reading = false;
@@ -556,7 +564,7 @@ function start(document, window) {
   }
   function schedule() {
     clearTimeout(timer);
-    if (!document.hidden) timer = setTimeout(refresh, refreshDelay(printers.data));
+    if (!ended && !document.hidden) timer = setTimeout(refresh, refreshDelay(printers.data));
   }
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) clearTimeout(timer);

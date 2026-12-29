@@ -1,0 +1,44 @@
+"use strict";
+// Only the app session loads this file. It can quit the local service, never command a printer.
+const quit = document.getElementById("quit-app");
+const confirmQuit = document.getElementById("confirm-quit");
+const result = document.getElementById("quit-result");
+quit.addEventListener("click", () => {
+  confirmQuit.hidden = false;
+  document.getElementById("quit-confirm").focus();
+});
+document.getElementById("quit-back").addEventListener("click", () => {
+  confirmQuit.hidden = true;
+  quit.focus();
+});
+document.getElementById("quit-confirm").addEventListener("click", async () => {
+  const button = document.getElementById("quit-confirm");
+  button.disabled = true;
+  try {
+    const response = await fetch("/app/quit", {
+      method: "POST",
+      headers: { "X-Dutchman-Print-App": "quit" },
+      credentials: "same-origin",
+      mode: "same-origin",
+      signal: AbortSignal.timeout(10000),
+    });
+    const body = await response.json();
+    if (!response.ok) {
+      result.textContent = body.error || "Cannot quit yet. Wait for any action to finish, then try again.";
+      button.disabled = false;
+      return;
+    }
+    // End polling before removing the farm, so in-flight reads cannot redraw stale status.
+    document.dispatchEvent(new Event("dutchman-print-quit"));
+    document.title = "Dutchman Print has quit";
+    document.body.replaceChildren();
+    const heading = document.createElement("h1");
+    heading.textContent = "Dutchman Print has quit";
+    const message = document.createElement("p");
+    message.textContent = "Prints already running go on. Open Dutchman Print again to return.";
+    document.body.append(heading, message);
+  } catch (_) {
+    result.textContent = "Cannot read the quit result. If Print has quit, open Dutchman Print again. Otherwise try Quit again after any action finishes.";
+    button.disabled = false;
+  }
+});

@@ -28,6 +28,7 @@ macro_rules! log_line {
     };
 }
 
+pub mod app;
 pub mod backend;
 pub mod bambu;
 mod build_volume;
