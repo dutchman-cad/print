@@ -27,8 +27,8 @@ before you rely on a printer.
 
 Download the installer for your computer from the
 [releases page](https://github.com/dutchman-cad/print/releases), then double-click **Dutchman Print**.
-Its page opens in your browser with a simulated printer, so you can look around without a printer
-or a slicer. `VERSION` stands for the release number, such as `0.1.0`.
+Its page opens in your browser with a simulated printer. **Try a demo print** runs a whole print on
+it, without a printer or a slicer. `VERSION` stands for the release number, such as `0.1.0`.
 
 | Computer | Installer |
 | --- | --- |
@@ -228,8 +228,8 @@ system's temporary folder, which the system may empty; choose a
 
 **With the app:**
 
-1. Open Dutchman Print. Its page shows a simulated printer to try.
-2. Under **Add your own printer**, choose **Find printers on my network** or **Enter it myself**.
+1. Open Dutchman Print. **Try a demo print** shows how a print runs.
+2. Choose **Add a printer**, then **Find printers on my network** or **Enter it myself**.
    The form says where to find each key or password on the printer.
 3. Choose **Check the connection**, then **Save printer**. The page comes back with your printer.
 
