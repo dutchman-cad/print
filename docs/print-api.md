@@ -23,6 +23,13 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `GET /notices` | No body | 200, the text of NOTICE as `text/plain`; third-party notices are beside the program |
 | `GET /app.js` | No body | 200, app quit controls; route exists only in app mode |
 | `POST /app/quit` | No body; `X-Dutchman-Print-App: quit` | 200, message described in [App quit](#app-quit); route exists only in app mode |
+| `GET /printer.js` | No body | 200, app printer setup script; app mode only |
+| `GET /app/printers` | No body | 200, local config metadata described in [App printer setup](#app-printer-setup); app mode only |
+| `POST /app/printers/find` | Empty JSON object; app proof header | 200, bounded network discovery results; app mode only |
+| `POST /app/printers/check` | Printer form JSON; app proof header; at most 4,096 bytes | 200, one read-only status result; app mode only |
+| `POST /app/printers/certificate` | Bambu form JSON; app proof header; at most 4,096 bytes | 200, observed certificate SHA-256 and trust guidance; app mode only |
+| `POST /app/printers/save` | Printer form JSON with revision; app proof header; at most 4,096 bytes | 200, saved for restart; app mode only |
+| `POST /app/printers/restart` | Empty JSON object; app proof header | 200, orderly service restart requested; app mode only |
 | `GET /api/v1/history` | Optional `printer`, `outcome`, `since`, `limit`, and `format` (`json` or `csv`) query fields | 200, array of history records, newest first; `text/csv` with `format=csv` |
 | `GET /api/v1/history/summary` | Optional `printer` and `since` query fields | 200, per-printer and total job counts, rates, and print times |
 | `GET /api/v1/printers` | No body | 200, array of printer objects |
@@ -101,6 +108,70 @@ On success the reply is:
 The existing orderly shutdown drains accepted requests before releasing printer
 connections. Quit itself never sends, cancels, stops, retries, expires, or forgets a job.
 The browser replaces the farm with the quit message and opening instructions.
+
+## App printer setup
+
+These routes exist only in app mode on this computer; `serve` returns 404.
+Changing routes require POST, the same Host, origin, fetch-site, content-type,
+and login checks as `/app/quit`, and `X-Dutchman-Print-App: quit`.
+They have a 4,096-byte request limit. No printer confirmation is issued or consumed.
+Opening the form reads local metadata; it never initiates discovery or a status check.
+The separate app-only script uses labeled fields and password inputs for secrets.
+
+`GET /app/printers` returns `path` (the full config file path), `revision` (an opaque
+snapshot identifier), `simulated`, `can_remove_simulated`, `pending_restart`
+(booleans), and `message`. It returns no saved printer fields or credentials.
+The revision detects concurrent edits; saving also compares the actual file text
+and canonical target immediately before the private whole-file replacement.
+
+Form JSON contains `kind`, `name`, `address`, and only the fields for that kind:
+`api_key`, `username`, `password`, `serial`, `access_code`, `cert_sha256`, `profile`,
+`slug`, and numeric `nozzle_diameter`. Save also takes `revision` and optional
+`remove_simulated` (default false). Unknown JSON fields are refused without echoing
+submitted values. Every kind accepted by `init` is supported, including simulated;
+new printers take already sliced files. Bambu requires an independently checked
+certificate fingerprint and keeps experimental control disabled.
+
+Find uses the existing four-second `find` search without identification probes;
+its result contains `printers` (each with `name`, `kind`, and `address`) and `notes`.
+Check uses the backend's one-shot status read with a 15-second limit; its reply
+contains `message` and `checked` (true only after a status read that is not offline).
+It never returns backend diagnostics, addresses, serials,
+keys, passwords, or codes. Failed login guidance names the credential fields;
+connection guidance names the address and, for Bambu, serial and certificate.
+`POST /app/printers/certificate` uses the existing bounded Bambu `fingerprint`
+reader, with no login or machine action. It returns only `cert_sha256` and `message`;
+the person must compare it independently and explicitly select it before saving.
+Only one search, certificate read, or connection check may run at once per app. No check result is
+required to save, and no setup operation sends machine actions.
+
+Save returns `saved: true` and `message`. It uses the same renderer, validation,
+and private replacement as `init --add`. Duplicate names, stale revisions, changed
+file text or targets, and unsafe file/folder permissions are refused. A second
+save waits for the first saved printer's restart. Existing real printers and
+comments remain unchanged. The untouched first-open simulated config can be
+replaced only with explicit removal and no unfinished jobs or queue entries.
+The app page selects this removal when it is possible. Finished demo jobs are moved
+to a `simulated-jobs-*` folder in the data folder, never deleted.
+Customized simulated configs and mixing real and simulated kinds are refused.
+While demo removal awaits restart, new preparations and starts are refused;
+Stop and Cancel remain available.
+
+Restart returns `message: "Starting again with your printer..."` and uses the
+existing orderly shutdown. The same process starts the service again with the
+same config, data folder, and port range. Existing actions are drained; they are
+never repeated. A changing request already in progress produces 409 and keeps
+Print running, with guidance to use the saved printer after the next start and
+retry the service restart. A failed start or job restore restores the previous
+config text and starts with it. The reconnected page identifies the printer not
+added and identifies a config, saved-job, local-port, or service startup failure. Rollback uses
+the same concurrent-edit check and refuses to overwrite external changes.
+The rollback checkpoint lasts until restart in the current process.
+
+Errors use the existing JSON error envelope: 400 for invalid fields, 403 for
+missing proof or another origin, 409 for a concurrent edit, busy service, or unsafe
+replacement, and 413 for an oversized body. Setup errors use fixed messages and
+do not contain submitted credentials. GET cannot perform any changing operation.
 
 ## Prepare a job
 

@@ -27,11 +27,24 @@ pub(crate) async fn page_for(session: Option<&crate::app::Session>) -> Response 
     let mut html = HTML.replace("<title>Print farm</title>", "<title>Dutchman Print</title>")
         .replace("<h1>Print farm</h1>", "<h1><img class=\"app-mark\" src=\"icon.png\" alt=\"\"> Dutchman Print</h1>")
         .replace("</head>", "<link rel=\"icon\" href=\"icon.png\" type=\"image/png\"><script src=\"app.js\" defer></script></head>");
-    let demo = session.demo_config.as_ref().map_or_else(String::new, |path| {
-        // Show a literal command argument, with quoting for the user's platform shell.
-        let argument = config_argument(path);
-        format!("<section aria-labelledby=\"add-printer\"><h2 id=\"add-printer\">Add your own printer</h2><p>This printer is simulated. To set up your own printer, run this in your terminal (PowerShell on Windows): <code>dutchman-print --config {} init --force</code>. This replaces the simulated setup. After setup, quit Print and open it again.</p><p>Configuration: <code>{}</code>.</p></section>", crate::app::files::escape(&argument), crate::app::files::escape(&path.display().to_string()))
+    let demo = session.printer_form.as_ref().map_or_else(|| {
+        session.demo_config.as_ref().map_or_else(String::new, |path| format!("<section><h2>Add your own printer</h2><p>Configuration: <code>{}</code>. For terminal setup, use init --force, then open Print again.</p></section>", crate::app::files::escape(&path.display().to_string())))
+    }, |form| {
+        format!(r#"<section id="printer-setup" aria-labelledby="add-printer"><h2 id="add-printer">Add your own printer</h2>
+<p>Saving adds one printer to <code>{}</code>. Other printers and comments stay in place. Print starts again to read the file; prints already running go on. This form sets up files that are already sliced.</p>
+<p id="printer-setup-note">Find a printer or enter its settings here.</p>
+<button id="printer-find" type="button">Find printers on my network</button>
+<button id="printer-manual" type="button">Enter it myself</button>
+<ul id="printer-found"></ul><div id="printer-fields" hidden></div>
+<p id="printer-result" role="status" aria-live="polite"></p>
+<button id="printer-restart" type="button" hidden>Restart Print</button></section>"#, crate::app::files::escape(&form.path.display().to_string()))
     });
+    if session.printer_form.is_some() {
+        html = html.replace(
+            "</head>",
+            "<script src=\"printer.js\" defer></script></head>",
+        );
+    }
     let extra = format!(
         r#"{demo}
 <section aria-labelledby="about"><h2 id="about">About Dutchman Print</h2>
@@ -50,16 +63,11 @@ Third-party notices are beside the program.</p>
     response.extensions_mut().insert(OwnFile);
     response
 }
-fn config_argument(path: &std::path::Path) -> String {
-    let text = path.display().to_string();
-    #[cfg(not(windows))]
-    {
-        format!("'{}'", text.replace('\'', "'\"'\"'"))
-    }
-    #[cfg(windows)]
-    {
-        format!("'{}'", text.replace('\'', "''"))
-    }
+pub(crate) async fn printer_script() -> Response {
+    file(
+        "text/javascript; charset=utf-8",
+        include_str!("farm_page/printer.js"),
+    )
 }
 pub(crate) async fn icon() -> Response {
     let mut response = (
@@ -105,7 +113,13 @@ pub(crate) async fn policy(request: Request, next: Next) -> Response {
 pub(crate) fn owns(path: &str) -> bool {
     matches!(
         path,
-        "/" | "/farm" | "/farm.js" | "/farm.css" | "/icon.png" | "/notices" | "/app.js"
+        "/" | "/farm"
+            | "/farm.js"
+            | "/farm.css"
+            | "/icon.png"
+            | "/notices"
+            | "/app.js"
+            | "/printer.js"
     )
 }
 
