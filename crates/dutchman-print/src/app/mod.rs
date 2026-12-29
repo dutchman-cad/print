@@ -25,6 +25,9 @@ pub struct Session {
     /// Tells openers whose service this is. It is no secret and gives no access.
     pub(crate) id: String,
     pub(crate) updates: update::Updates,
+    checking: std::sync::Mutex<Option<update::Task>>,
+    /// Held while a demo print starts, so a double click starts one.
+    pub(crate) demo_print: tokio::sync::Mutex<()>,
 }
 impl Session {
     fn new(
@@ -40,6 +43,8 @@ impl Session {
                 printer_form: None,
                 id,
                 updates: Default::default(),
+                checking: Default::default(),
+                demo_print: Default::default(),
             }),
             receiver,
         )
@@ -50,6 +55,20 @@ impl Session {
     pub(crate) fn enter(self: &Arc<Self>) -> Active {
         self.active.fetch_add(1, Ordering::SeqCst);
         Active(self.clone())
+    }
+    fn swap_check(&self, task: Option<update::Task>) -> Option<update::Task> {
+        let mut checking = self
+            .checking
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::replace(&mut *checking, task)
+    }
+    /// Switches the update check. The old one can report nothing after this.
+    pub(crate) async fn check_updates(&self, data: PathBuf, enabled: bool) {
+        if let Some(old) = self.swap_check(None) {
+            old.stop().await;
+        }
+        self.swap_check(update::start(self.updates.clone(), data, enabled));
     }
 }
 /// Counts requests without taking a lock that could delay Stop or Cancel.
@@ -399,14 +418,16 @@ async fn start_with(
     // Spawn before releasing the startup lock: a second opener sees a working health route.
     let server = tokio::spawn(async move {
         let _owner = service_lock;
-        let _updates = update::start(session.updates.clone(), data, check_for_updates);
-        crate::service::serve_until(listener, router, safety.as_ref(), async move {
+        session.check_updates(data, check_for_updates).await;
+        let served = crate::service::serve_until(listener, router, safety.as_ref(), async move {
             tokio::select! {
                 _ = quit.changed() => {},
                 _ = signal() => {},
             }
         })
-        .await
+        .await;
+        session.swap_check(None);
+        served
     });
     drop(startup);
     Ok(Opened {

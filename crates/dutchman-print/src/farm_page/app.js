@@ -1,6 +1,30 @@
 "use strict";
-// Only the app session loads this file. It can quit the local service, never command a printer.
+// Only the app session loads this file. It can quit the local service and ask for
+// a demo print, which the service allows on the simulated printer only.
 // Add your own printer is handled by the separate app-only printer.js form.
+const demo = document.getElementById("demo-print");
+if (demo) demo.addEventListener("click", async () => {
+  const said = document.getElementById("demo-result");
+  demo.disabled = true;
+  said.textContent = "Starting...";
+  try {
+    const response = await fetch("/app/demo-print", {
+      method: "POST",
+      headers: { "X-Dutchman-Print-App": "quit" },
+      credentials: "same-origin",
+      mode: "same-origin",
+      signal: AbortSignal.timeout(20000),
+    });
+    const body = await response.json();
+    said.textContent = response.ok
+      ? "The demo print has started. After one minute it is under Last history entries."
+      : body.error || "The demo print did not start. Try again.";
+  } catch (_) {
+    said.textContent = "Cannot read the result. Look at the simulated printer below.";
+  }
+  demo.disabled = false;
+  document.dispatchEvent(new Event("dutchman-print-refresh"));
+});
 const quit = document.getElementById("quit-app");
 const confirmQuit = document.getElementById("confirm-quit");
 const result = document.getElementById("quit-result");

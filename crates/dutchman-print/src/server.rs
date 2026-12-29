@@ -341,7 +341,16 @@ pub fn router_with_shutdown(
         router
             .route("/app.js", get(crate::farm_page::app_script))
             .route("/update.js", get(crate::farm_page::update_script))
-            .route("/app/update", get(update_status))
+            .route(
+                "/app/update",
+                get(update_status)
+                    .post(crate::app::printer_form::update_checks)
+                    .layer(DefaultBodyLimit::max(4096)),
+            )
+            .route(
+                "/app/demo-print",
+                post(demo_print::demo_print).layer(DefaultBodyLimit::max(4096)),
+            )
             .route(
                 "/app/quit",
                 post(quit_app).layer(DefaultBodyLimit::max(4096)),
@@ -1450,10 +1459,15 @@ async fn start(
     headers: HeaderMap,
     request: Request,
 ) -> Result<Json<Job>, Problem> {
+    let _claim = claim(&app, &id).await?;
+    action(&app, &id, headers, request, "start").await
+}
+/// A direct start under way, until it is answered or its request goes away.
+async fn claim(app: &Shared, id: &str) -> Result<Starting, Problem> {
     let queue = app.queue.lock().await;
     if queue
         .iter()
-        .any(|e| e.job == id || e.prepared.as_deref() == Some(&id))
+        .any(|e| e.job == id || e.prepared.as_deref() == Some(id))
     {
         return Err((
             StatusCode::CONFLICT,
@@ -1461,11 +1475,8 @@ async fn start(
         ));
     }
     // Claimed before the queue is free again, so a job is never queued and started at once.
-    let _claim = Starting::new(&app, &id);
-    drop(queue);
-    action(&app, &id, headers, request, "start").await
+    Ok(Starting::new(app, id))
 }
-/// A direct start under way, until it is answered or its request goes away.
 struct Starting {
     app: Shared,
     id: String,
@@ -1625,6 +1636,8 @@ async fn history_summary(
     ))
 }
 
+#[path = "demo_print.rs"]
+mod demo_print;
 #[path = "job_folders.rs"]
 pub(crate) mod job_folders;
 #[path = "queue.rs"]

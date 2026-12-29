@@ -4,6 +4,68 @@ use std::path::{Path, PathBuf};
 
 pub(super) const DEMO: &str = "[backend]\nkind = \"simulated\"\n\n[[printers]]\nid = \"try-it-out\"\nname = \"Try it out (simulated)\"\nmodel = \"Simulated printer\"\n";
 
+/// The first config as Print wrote it, also after the update check was switched on its page.
+pub(super) fn is_demo(text: &str) -> bool {
+    text == DEMO
+        || [true, false]
+            .into_iter()
+            .any(|on| with_update_checks(DEMO, on).is_ok_and(|demo| demo == text))
+}
+
+/// `text` with only `check_for_updates` set, comments and all other lines as they were.
+/// The result is read back, so a layout this does not understand is an error.
+pub(super) fn with_update_checks(text: &str, on: bool) -> Result<String, ()> {
+    let mut wanted: toml::Table = toml::from_str(text).map_err(drop)?;
+    wanted
+        .entry("app")
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        .as_table_mut()
+        .ok_or(())?
+        .insert("check_for_updates".into(), on.into());
+    let setting = format!("check_for_updates = {on}");
+    let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_owned).collect();
+    let header = lines
+        .iter()
+        .position(|line| line.split('#').next().unwrap_or_default().trim() == "[app]");
+    if let Some(header) = header {
+        let old = lines
+            .iter_mut()
+            .skip(header.saturating_add(1))
+            .take_while(|line| !line.trim_start().starts_with('['))
+            .find(|line| line.trim_start().starts_with("check_for_updates"));
+        if let Some(line) = old {
+            let end = match (line.ends_with("\r\n"), line.ends_with('\n')) {
+                (true, _) => "\r\n",
+                (_, true) => "\n",
+                _ => "",
+            };
+            let comment = line
+                .split_once('#')
+                .map(|(_, comment)| format!(" #{}", comment.trim_end()))
+                .unwrap_or_default();
+            *line = format!("{setting}{comment}{end}");
+        } else if let Some(line) = lines.get_mut(header) {
+            if !line.ends_with('\n') {
+                line.push('\n');
+            }
+            line.push_str(&setting);
+            line.push('\n');
+        }
+    } else {
+        if lines.last().is_some_and(|line| !line.ends_with('\n')) {
+            lines.push("\n".into());
+        }
+        lines.push(format!("\n[app]\n{setting}\n"));
+    }
+    let changed = lines.concat();
+    let read: toml::Table = toml::from_str(&changed).map_err(drop)?;
+    if read == wanted {
+        Ok(changed)
+    } else {
+        Err(())
+    }
+}
+
 pub(super) fn private_dir(path: &Path) -> Result<(), String> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
@@ -158,4 +220,49 @@ pub(super) fn error_page(folder: &Path, message: &str) -> Result<PathBuf, String
     let html = format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"color-scheme\" content=\"light dark\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; base-uri 'none'; form-action 'none'\"><title>Dutchman Print could not open</title><h1>Dutchman Print could not open</h1><p>{}</p><p>After fixing this, open Dutchman Print again.</p></html>", escape(message));
     new_file(&path, &html).map_err(|_| folder_error(folder))?;
     Ok(path)
+}
+
+#[cfg(test)]
+mod update_setting_tests {
+    use super::{is_demo, with_update_checks, DEMO};
+
+    #[test]
+    fn only_the_update_setting_changes() {
+        for (before, after) in [
+            ("a = 1", "a = 1\n\n[app]\ncheck_for_updates = false\n"),
+            ("[app]", "[app]\ncheck_for_updates = false\n"),
+            (
+                "[app] # mine\r\n[b]\r\nc = 1\r\n",
+                "[app] # mine\r\ncheck_for_updates = false\n[b]\r\nc = 1\r\n",
+            ),
+            (
+                "# top\n[app]\n  check_for_updates = true # why\n[b]\ncheck_for_updates = true\n",
+                "# top\n[app]\ncheck_for_updates = false # why\n[b]\ncheck_for_updates = true\n",
+            ),
+            (
+                "[app]\ncheck_for_updates = false\n",
+                "[app]\ncheck_for_updates = false\n",
+            ),
+        ] {
+            assert_eq!(with_update_checks(before, false).as_deref(), Ok(after));
+        }
+        // Layouts this does not understand are left alone.
+        for odd in [
+            "app = { check_for_updates = true }",
+            "app = 1",
+            "not toml",
+            "a = \"\"\"\n[app]\n\"\"\"\n",
+        ] {
+            assert_eq!(with_update_checks(odd, false), Err(()), "{odd}");
+        }
+    }
+    #[test]
+    fn the_first_config_is_known_after_the_box_was_used() {
+        let off = with_update_checks(DEMO, false).unwrap();
+        let on = with_update_checks(&off, true).unwrap();
+        for text in [DEMO, &off, &on] {
+            assert!(is_demo(text));
+        }
+        assert!(!is_demo(&format!("{DEMO}# mine\n")));
+    }
 }

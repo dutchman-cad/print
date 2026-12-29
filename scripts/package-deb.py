@@ -108,7 +108,7 @@ def package(target: str, version: str, binaries: Path | None = None,
     files["usr/share/doc/dutchman-print/changelog.gz"] = (0o644, changelog(version, epoch))
     control = (f"Package: dutchman-print\nVersion: {version}\nSection: graphics\nPriority: optional\n"
                f"Architecture: {TARGETS[target]}\nMaintainer: Dutchman CAD <noreply@github.com>\n"
-               "Depends: libc6 (>= 2.36), xdg-utils\n"
+               "Depends: libc6 (>= 2.36), ca-certificates, xdg-utils\n"
                f"Installed-Size: {sum((len(data) + 1023) // 1024 for _, data in files.values())}\n"
                "Homepage: https://github.com/dutchman-cad/print\n"
                "Description: Local 3D printer companion\n"
