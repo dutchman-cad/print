@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="Dutchman Print">
+  <!-- Original Dutchman artwork: a nozzle laying the layers of a ship's hull. -->
+  <defs>
+    <linearGradient id="plate" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#EEF2F0"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#plate)" stroke="#D5DDDA" stroke-width="4"/>
+  <path d="M392 212h240v150l-76 92h-88l-76-92z" fill="#1F7A6A"/>
+  <path d="M392 290h240" stroke="#FFFFFF" stroke-width="20"/>
+  <circle cx="512" cy="506" r="30" fill="#D98E2B"/>
+  <g stroke="#0E1A24" stroke-width="56" stroke-linecap="round">
+    <path d="M262 592h500"/>
+    <path d="M298 672h428"/>
+    <path d="M340 752h344"/>
+  </g>
+</svg>

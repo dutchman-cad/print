@@ -47,7 +47,7 @@ code { font-family: ui-monospace, monospace; }
 nav { display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; }
 a { padding: 0.35rem 0; color: var(--link); }
 a:focus-visible { outline: 3px solid var(--link); outline-offset: 2px; }
-.quiet { color: var(--quiet); font-size: 0.9rem; }
+.quiet { color: var(--quiet); font-size: 1rem; }
 .notice {
   padding: 0.6rem 0.8rem;
   border: 1px solid var(--wait);
@@ -93,3 +93,15 @@ ol.rows .main::before { content: counter(place) ". "; }
 @media (min-width: 60rem) {
   body { padding: 1.5rem 2rem; }
 }
+
+.app-mark { width: 2rem; height: 2rem; vertical-align: middle; }
+button { font: inherit; padding: 0.5rem 0.8rem; margin: 0.5rem 0.5rem 0.5rem 0; cursor: pointer; }
+button:focus-visible { outline: 3px solid var(--link); outline-offset: 2px; }
+
+#printer-setup { max-width: 52rem; }
+#printer-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.65rem 1rem; margin-top: 0.8rem; }
+.printer-field label { display: block; font-weight: 600; }
+.printer-field input:not([type="checkbox"]), .printer-field select { width: 100%; padding: 0.45rem; color: var(--text); background: var(--card); border: 1px solid var(--line); border-radius: 0.2rem; }
+.printer-field input:focus-visible, .printer-field select:focus-visible { outline: 3px solid var(--link); outline-offset: 2px; }
+#printer-fields > p { grid-column: 1 / -1; }
+@media (max-width: 42rem) { #printer-fields { grid-template-columns: 1fr; } }
