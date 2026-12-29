@@ -13,6 +13,8 @@ import unittest
 
 import yaml
 
+from release_files import add_installers
+
 SCRIPTS = Path(__file__).resolve().parents[1]
 SCRIPT = SCRIPTS / "package-managers.py"
 spec = importlib.util.spec_from_file_location("package_managers", SCRIPT)
@@ -36,9 +38,11 @@ def make_release(root: Path, version: str) -> Path:
         built.mkdir(parents=True, exist_ok=True)
         binary = built / packaging.names(target, version)[1]
         binary.write_text(f"#!/bin/sh\n# {target}\necho dutchman-print {version}\n")
+        (built / packaging.programs(target)[1]).write_text("Invented app\n")
         (built / packaging.NOTICES).write_text("Invented notices\n")
         (built / packaging.RUST_NOTICES).write_text("Invented notices\n")
         packaging.package(target, version, root)
+    add_installers(packaging, root, version)
     packaging.verify(version, root)
     return root / "dist"
 
@@ -97,6 +101,17 @@ class PackageManagerTests(unittest.TestCase):
             checked = subprocess.run(["ruby", "-c"], input=text, capture_output=True, text=True)
             self.assertEqual(checked.returncode, 0, checked.stderr)
 
+    def test_homebrew_cask(self):
+        text = (self.generate() / "homebrew/Casks/dutchman-print-app.rb").read_text()
+        [(checksum, url)] = re.findall(r'sha256 "([^"]+)"\s+url "([^"]+)"', text)
+        self.assertEqual(self.assert_download(url, checksum).name, f"dutchman-print-{VERSION}-macos-universal.dmg")
+        self.assertIn('  app "Dutchman Print.app"\n', text)
+        self.assertIn('args: ["--quit"], must_succeed: false', text)
+        self.assertNotRegex(text, STARTS)
+        if shutil.which("ruby"):
+            checked = subprocess.run(["ruby", "-c"], input=text, capture_output=True, text=True)
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+
     def test_winget_manifests(self):
         base = self.generate() / WINGET
         parts = {kind: yaml.safe_load(base.with_name(base.name + suffix).read_text()) for kind, suffix in (
@@ -107,18 +122,20 @@ class PackageManagerTests(unittest.TestCase):
                              ("DutchmanCAD.DutchmanPrint", VERSION, kind))
         self.assertEqual(parts["version"]["DefaultLocale"], parts["defaultLocale"]["PackageLocale"])
         installer = parts["installer"]
-        self.assertEqual((installer["InstallerType"], installer["NestedInstallerType"]), ("zip", "portable"))
+        self.assertEqual((installer["InstallerType"], installer["Scope"]), ("inno", "user"))
+        setup = (SCRIPTS.parent / "packaging/windows/dutchman-print.iss").read_text()
+        product = re.search(r'#define PrintId "([^"]+)"', setup)[1]
+        self.assertEqual(installer["ProductCode"], f"{{{product.strip('{}')}}}_is1")
+        self.assertEqual(installer["ExpectedReturnCodes"],
+                         [{"InstallerReturnCode": 7, "ReturnResponse": "packageInUse"}])
         [item] = installer["Installers"]
         archive = self.assert_download(item["InstallerUrl"], item["InstallerSha256"])
-        self.assertEqual((archive.name, item["Architecture"]), (packaging.names(WINDOWS, VERSION)[2], "x64"))
-        [nested] = installer["NestedInstallerFiles"]
-        self.assertIn(nested["RelativeFilePath"].replace("\\", "/"), packaging.contents(archive))
-        self.assertEqual(nested["PortableCommandAlias"], "dutchman-print")
+        self.assertEqual((archive.name, item["Architecture"]), (f"dutchman-print-{VERSION}-{WINDOWS}-setup.exe", "x64"))
         self.assertEqual(parts["defaultLocale"]["License"], "Apache-2.0")
-        self.assert_notes(parts["defaultLocale"]["InstallationNotes"])
+        self.assertNotRegex(parts["defaultLocale"]["InstallationNotes"], STARTS)
 
     def test_winget_checksum_of_digits_stays_text(self):
-        sums = dict.fromkeys(packaging.TARGETS, "1" * 64)
+        sums = dict.fromkeys(packaging.installers(VERSION), "1" * 64)
         text = managers.winget(VERSION, sums)[WINGET + ".installer.yaml"]
         self.assertEqual(yaml.safe_load(text)["Installers"][0]["InstallerSha256"], "1" * 64)
 
@@ -130,6 +147,9 @@ class PackageManagerTests(unittest.TestCase):
         archive = self.assert_download(item["url"], item["hash"])
         self.assertIn(f"{item['extract_dir']}/{manifest['bin']}", packaging.contents(archive))
         self.assertEqual(manifest["bin"], "dutchman-print.exe")
+        [(app, title)] = manifest["shortcuts"]
+        self.assertIn(f"{item['extract_dir']}/{app}", packaging.contents(archive))
+        self.assertEqual(title, "Dutchman Print")
         self.assert_notes("\n".join(manifest["notes"]))
         self.assertFalse({"installer", "pre_install", "post_install"} & set(manifest))
 
@@ -198,8 +218,7 @@ class PackageManagerTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), (self.output / path.relative_to(other)).read_bytes())
 
     def test_each_missing_checksum_fails_and_writes_nothing(self):
-        for target in packaging.TARGETS:
-            name = packaging.names(target, VERSION)[2]
+        for target, name in managers.stable_archives(VERSION).items():
             file = self.dist / (name + ".sha256")
             line = file.read_bytes()
             file.unlink()
@@ -235,7 +254,7 @@ class PackageManagerTests(unittest.TestCase):
             return subprocess.run([sys.executable, str(SCRIPT), *map(str, args)], capture_output=True, text=True)
 
         done = run(VERSION, self.dist, self.output)
-        self.assertEqual((done.returncode, len(done.stdout.splitlines())), (0, 8), done.stderr)
+        self.assertEqual((done.returncode, len(done.stdout.splitlines())), (0, 9), done.stderr)
         self.assertTrue(all(Path(line).is_file() for line in done.stdout.splitlines()))
         again = run(VERSION, self.dist, self.output)
         self.assertEqual(again.returncode, 1)

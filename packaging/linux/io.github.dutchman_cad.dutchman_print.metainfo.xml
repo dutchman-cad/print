@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.dutchman_cad.dutchman_print</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <name>Dutchman Print</name>
+  <developer id="io.github.dutchman_cad">
+    <name>Dutchman CAD</name>
+  </developer>
+  <summary>Prepare print jobs and manage a local print farm</summary>
+  <description>
+    <p>Dutchman Print is a local 3D printer companion for SolidCraft and a standalone command line program.</p>
+    <p>Open the local print farm in your browser to prepare and review jobs. Slicers are installed separately.</p>
+  </description>
+  <launchable type="desktop-id">dutchman-print.desktop</launchable>
+  <url type="homepage">https://github.com/dutchman-cad/print</url>
+  <content_rating type="oars-1.1"/>
+  <provides>
+    <binary>dutchman-print</binary>
+    <binary>dutchman-print-app</binary>
+  </provides>
+</component>
