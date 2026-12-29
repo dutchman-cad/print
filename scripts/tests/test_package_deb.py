@@ -94,7 +94,7 @@ class DebianTests(unittest.TestCase):
         self.assertEqual(fields["Version"], "0.1.0~rc.1")
         self.assertEqual(fields["Architecture"], "amd64")
         self.assertEqual(fields["Maintainer"], "Dutchman CAD <noreply@github.com>")
-        self.assertEqual(fields["Depends"], "libc6 (>= 2.36), xdg-utils")
+        self.assertEqual(fields["Depends"], "libc6 (>= 2.36), ca-certificates, xdg-utils")
         self.assertEqual(fields["Homepage"], "https://github.com/dutchman-cad/print")
         data = read_tar(members["data.tar.xz"][1])
         expected = {"usr/bin/dutchman-print", "usr/bin/dutchman-print-app",
