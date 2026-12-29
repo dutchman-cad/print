@@ -1948,7 +1948,8 @@ screen, in light and dark.
 - **History:** the last ten entries.
 
 **The page only shows; it cannot start, stop, pause, or clear anything.** To stop a print, use Stop on
-the printer, in SolidCraft, or run `dutchman-print stop PRINTER`.
+the printer, in SolidCraft, or run `dutchman-print stop PRINTER`. When you open Print as an app, the
+page also has a form to add printers; see [Open the app](#open-the-app).
 
 It reads every 5 seconds while a printer prints and every 30 seconds otherwise, and not at all
 while its tab is hidden. Each open page makes the service read its printers that often. When the
