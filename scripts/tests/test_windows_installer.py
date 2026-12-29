@@ -206,6 +206,13 @@ class WindowsInstallerTests(unittest.TestCase):
                     self.assertEqual((width, height), tuple(round(n * scale / 100) for n in expected))
                     self.assertEqual(struct.unpack_from("<H", image, 28)[0], 24)
 
+    def test_only_known_preprocessor_lines_start_with_a_hash(self):
+        # Inno Setup reads every such line as a directive, even inside a Pascal expression.
+        script = (ROOT / "packaging/windows/dutchman-print.iss").read_text()
+        for line in script.splitlines():
+            if line.lstrip().startswith("#"):
+                self.assertRegex(line, r"^ *#(ifndef|error|endif|define)\b")
+
 
 if __name__ == "__main__":
     unittest.main()

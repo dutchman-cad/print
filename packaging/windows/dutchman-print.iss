@@ -226,8 +226,8 @@ begin
                       'Prints already running on printers go on.';
                     exit;
                   end;
-                  Allowed := MsgBox('Dutchman Print is running. Prints already running on printers go on.' +
-                    #13#10#13#10 + 'Close Print to continue? Reopen Print afterward to monitor your jobs.',
+                  Allowed := MsgBox('Dutchman Print is running. Prints already running on printers go on.' + #13#10#13#10 +
+                    'Close Print to continue? Reopen Print afterward to monitor your jobs.',
                     mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
                   if not Allowed then
                   begin
