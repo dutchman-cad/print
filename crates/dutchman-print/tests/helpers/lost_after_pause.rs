@@ -58,8 +58,14 @@ async fn relay(listener: TcpListener, printer: String, leave: bool) {
         upstream.read_to_end(&mut reply).await.unwrap();
         paused |= request.ends_with(b"\r\n\r\nM25");
         if leave && paused && String::from_utf8_lossy(&reply).contains("\"status\":\"paused\"") {
-            // Closed before the reply goes out, so the next command cannot connect.
+            // Closed before the reply goes out, so the next command cannot connect. A process
+            // that another test is starting holds a copy of the listener until it runs its
+            // program, so wait until the address refuses.
+            let address = listener.local_addr().unwrap();
             drop(listener);
+            while TcpStream::connect(address).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
             let _ = client.write_all(&reply).await;
             let _ = client.shutdown().await;
             return;
