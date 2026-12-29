@@ -340,6 +340,8 @@ pub fn router_with_shutdown(
     let router = if app.config.app.is_some() {
         router
             .route("/app.js", get(crate::farm_page::app_script))
+            .route("/update.js", get(crate::farm_page::update_script))
+            .route("/app/update", get(update_status))
             .route("/app/quit", post(quit_app))
     } else {
         router
@@ -367,6 +369,13 @@ async fn guard(State(app): State<Shared>, request: Request, next: Next) -> Respo
 
 async fn farm_page(State(app): State<Shared>) -> Response {
     crate::farm_page::page_for(app.config.app.as_deref()).await
+}
+
+async fn update_status(State(app): State<Shared>) -> Response {
+    match &app.config.app {
+        Some(session) => Json(session.updates.status()).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn quit_app(State(app): State<Shared>, headers: HeaderMap) -> Response {

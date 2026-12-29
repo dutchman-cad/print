@@ -3,6 +3,7 @@ mod browser;
 pub(crate) mod files;
 #[cfg(test)]
 mod tests;
+pub(crate) mod update;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -20,6 +21,7 @@ pub struct Session {
     pub(crate) demo_config: Option<PathBuf>,
     /// Tells openers whose service this is. It is no secret and gives no access.
     pub(crate) id: String,
+    pub(crate) updates: update::Updates,
 }
 impl Session {
     fn new(
@@ -33,6 +35,7 @@ impl Session {
                 active: AtomicUsize::new(0),
                 demo_config,
                 id,
+                updates: Default::default(),
             }),
             receiver,
         )
@@ -286,6 +289,7 @@ async fn start(
         .map_err(|_| "Cannot read the local listening address. Open Dutchman Print again.")?;
     let demo =
         (config.backend.kind == "simulated" && config.printers.len() == 1).then_some(path.clone());
+    let check_for_updates = config.server.app.check_for_updates;
     let slicer_upload = crate::slicer_upload::Keys::new(&config);
     let notify = crate::notify::Settings::from_config(&config);
     let backend: Arc<dyn crate::backend::Backend> = if config.backend.kind == "printers" {
@@ -298,16 +302,17 @@ async fn start(
     };
     let (session, mut quit) = Session::new(demo, id);
     let mut settings = crate::ServerConfig {
-        app: Some(session),
+        app: Some(session.clone()),
         slicer_upload,
         notify,
         ..Default::default()
     };
-    settings.storage.data_dir = data;
+    settings.storage.data_dir = data.clone();
     let (router, safety) = crate::router_with_shutdown(backend, settings);
     // Spawn before releasing the startup lock: a second opener sees a working health route.
     let server = tokio::spawn(async move {
         let _owner = service_lock;
+        let _updates = update::start(session.updates.clone(), data, check_for_updates);
         crate::service::serve_until(listener, router, safety.as_ref(), async move {
             tokio::select! {
                 _ = quit.changed() => {},
