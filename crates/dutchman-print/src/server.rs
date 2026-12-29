@@ -787,12 +787,12 @@ fn with_save_health(app: &App, mut report: serde_json::Value) -> serde_json::Val
     report
 }
 async fn health(State(app): State<Shared>) -> Json<serde_json::Value> {
-    let mut report = serde_json::json!({"service": "dutchman-print", "api": 1});
     // Openers on this computer recognize their own service, and one an update left behind.
-    if let Some(session) = &app.config.app {
-        report["app"] = session.id.clone().into();
-        report["version"] = env!("CARGO_PKG_VERSION").into();
-    }
+    let report = match &app.config.app {
+        Some(session) => serde_json::json!({"service": "dutchman-print", "api": 1,
+            "app": session.id, "version": env!("CARGO_PKG_VERSION")}),
+        None => serde_json::json!({"service": "dutchman-print", "api": 1}),
+    };
     Json(with_save_health(&app, report))
 }
 fn printer_reports(

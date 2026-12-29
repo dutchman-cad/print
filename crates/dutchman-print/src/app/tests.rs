@@ -165,7 +165,7 @@ fn router(data: PathBuf, session: Option<Arc<Session>>) -> (axum::Router, Arc<Ob
     (crate::router(backend.clone(), settings), backend)
 }
 
-fn quit(origin: &str, proof: bool) -> Request<Body> {
+fn quit_request(origin: &str, proof: bool) -> Request<Body> {
     let mut request = Request::builder()
         .method("POST")
         .uri("/app/quit")
@@ -183,8 +183,8 @@ async fn quit_preserves_live_simulated_print_and_refuses_other_origin_or_missing
     let (session, receiver) = Session::new(None, "a".repeat(32));
     let (app, backend) = router(root.path().join("data"), Some(session));
     for request in [
-        quit("http://other.example", true),
-        quit("http://127.0.0.1:8730", false),
+        quit_request("http://other.example", true),
+        quit_request("http://127.0.0.1:8730", false),
     ] {
         assert_eq!(
             app.clone().oneshot(request).await.unwrap().status(),
@@ -193,7 +193,7 @@ async fn quit_preserves_live_simulated_print_and_refuses_other_origin_or_missing
         assert!(!*receiver.borrow());
     }
     let response = app
-        .oneshot(quit("http://127.0.0.1:8730", true))
+        .oneshot(quit_request("http://127.0.0.1:8730", true))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -217,7 +217,7 @@ async fn quit_refuses_while_an_action_is_pending_and_serve_has_no_quit_route() {
     let action = session.enter();
     assert_eq!(
         app.clone()
-            .oneshot(quit("http://127.0.0.1:8730", true))
+            .oneshot(quit_request("http://127.0.0.1:8730", true))
             .await
             .unwrap()
             .status(),
@@ -242,7 +242,7 @@ async fn quit_refuses_while_an_action_is_pending_and_serve_has_no_quit_route() {
     let (serve, _) = router(root.path().join("serve"), None);
     assert_eq!(
         serve
-            .oneshot(quit("http://127.0.0.1:8730", true))
+            .oneshot(quit_request("http://127.0.0.1:8730", true))
             .await
             .unwrap()
             .status(),
@@ -290,7 +290,7 @@ async fn quit_does_not_interrupt_or_block_an_accepted_stop() {
         .unwrap();
     let response = app
         .clone()
-        .oneshot(quit("http://127.0.0.1:8730", true))
+        .oneshot(quit_request("http://127.0.0.1:8730", true))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::CONFLICT);
@@ -307,7 +307,7 @@ async fn quit_does_not_interrupt_or_block_an_accepted_stop() {
     );
     assert_eq!(backend.actions.load(Ordering::SeqCst), 1);
     assert_eq!(
-        app.oneshot(quit("http://127.0.0.1:8730", true))
+        app.oneshot(quit_request("http://127.0.0.1:8730", true))
             .await
             .unwrap()
             .status(),
