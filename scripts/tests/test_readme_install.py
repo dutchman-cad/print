@@ -24,7 +24,14 @@ def section(text: str, heading: str) -> str:
 
 class ReadmeInstallTests(unittest.TestCase):
     def setUp(self):
-        self.install = section((ROOT / "README.md").read_text(encoding="utf-8"), "## Install")
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.app = section(readme, "## Install")
+        self.install = section(readme, "## Install the command line program")
+
+    def test_the_table_lists_every_installer_and_no_other(self):
+        listed = re.findall(r"^\|[^|]*\| `([^`]+)` \|$", self.app, re.MULTILINE)
+        made = [name for name in packaging.installers(VERSION) if not name.endswith(".zsync")]
+        self.assertEqual(sorted(name.replace("VERSION", VERSION) for name in listed), sorted(made))
 
     def test_the_table_lists_every_archive_and_no_other(self):
         listed = re.findall(r"^\|[^|]*\| `([^`]+)` \|$", self.install, re.MULTILINE)

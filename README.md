@@ -24,9 +24,62 @@ before you rely on a printer.
 
 ## Install
 
-Download two files from the [releases page](https://github.com/dutchman-cad/print/releases):
+Download the installer for your computer from the
+[releases page](https://github.com/dutchman-cad/print/releases), then double-click **Dutchman Print**.
+Its page opens in your browser with a simulated printer, so you can look around without a printer
+or a slicer. `VERSION` stands for the release number, such as `0.1.0`.
+
+| Computer | Installer |
+| --- | --- |
+| Windows, Intel or AMD | `dutchman-print-VERSION-x86_64-pc-windows-msvc-setup.exe` |
+| Mac, Apple silicon and Intel, macOS 11 or newer | `dutchman-print-VERSION-macos-universal.dmg` |
+| Debian 12, Ubuntu 24.04, or newer, Intel or AMD | `dutchman-print_VERSION_amd64.deb` |
+| Debian 12, Ubuntu 24.04, or newer, 64-bit ARM | `dutchman-print_VERSION_arm64.deb` |
+| Other Linux, Intel or AMD | `dutchman-print-VERSION-x86_64.AppImage` |
+| Other Linux, 64-bit ARM | `dutchman-print-VERSION-aarch64.AppImage` |
+
+macOS and Windows may ask before they open it the first time. Leave the system's protection
+switched on; the steps below allow only Dutchman Print.
+
+### Windows app
+
+1. Open the setup file. If "Windows protected your PC" appears, choose More info, then Run anyway.
+2. Follow the pages. It installs for your account only and needs no administrator.
+3. Leave "Open Dutchman Print now" checked, or open it later from the Start menu.
+
+On Windows 11 PCs where Smart App Control is on, it can block the setup and cannot allow a single
+file. Leave it on and use Print on another computer. To remove Print, use Settings > Apps >
+Installed apps; your jobs and settings stay.
+
+### Mac app
+
+1. Open the disk image and drag Dutchman Print to Applications.
+2. Open it from Applications. If macOS says it was not opened, choose Done, not Move to Trash.
+3. Open System Settings > Privacy & Security, scroll to Security, and choose Open Anyway next to
+   the line about Dutchman Print. You need this once for each version.
+
+To remove Print, quit it on its page, then move it to the Trash; your jobs and settings stay.
+
+### Linux app
+
+Debian and Ubuntu: run `sudo apt install ./dutchman-print_VERSION_amd64.deb` in the download folder,
+then open Dutchman Print from your applications.
+
+AppImage: allow it to run in the file's properties, or with `chmod +x`, then double-click it. It
+needs glibc 2.36 or newer, like the [command line program](#linux).
+
+### Update the app
+
+Install the new version over the old one; the Windows setup asks before it closes Print. Your
+settings, jobs, and history stay.
+
+## Install the command line program
+
+The installers for Windows and Debian also bring the `dutchman-print` command. For a server, a
+script, or a computer without a desktop, use an archive instead.
+
+Download two files from the releases page:
 the archive for your computer, and the file with the same name plus `.sha256`.
-`VERSION` stands for the release number, such as `0.1.0`.
 
 | Computer | Archive |
 | --- | --- |
@@ -46,7 +99,7 @@ To see which computer you have:
   Intel or AMD. There is no build for an "ARM-based processor", and the Intel one has not been
   tried there.
 
-Each archive holds one folder with the program, this README, the changelog for that version,
+Each archive holds one folder with the command line program, the program behind the icon, this README, the changelog for that version,
 and the license files. The `.sha256` check finds a damaged or incomplete download. It does not
 prove who made the file, so download only from the releases page.
 
@@ -150,8 +203,8 @@ Open a new PowerShell window and run `dutchman-print --version`.
   `Unblock-File "$env:LOCALAPPDATA\Programs\dutchman-print\dutchman-print.exe"`.
 - **Smart App Control:** on Windows 11 PCs where it is on, it can block unsigned programs and
   cannot allow a single file. Leave it on and run Print on another computer.
-- **A window opens and closes at once:** Print is a command-line program, so a double-click shows
-  nothing. Run it from PowerShell as above.
+- **A window opens and closes at once:** `dutchman-print.exe` is for the command line. Run it from
+  PowerShell as above, or double-click `dutchman-print-app.exe` for the app.
 
 ### With Dutchman
 
@@ -174,7 +227,12 @@ system's temporary folder, which the system may empty; choose a
 
 ## First run
 
-1. [Install](#install) Print, then check that `dutchman-print --version` answers.
+**With the app:** open Dutchman Print. Its page shows a simulated printer to try, and how to set up
+your own printer. [Open the app](docs/print.md#open-the-app) says where it keeps your files.
+
+**On the command line:**
+
+1. [Install](#install-the-command-line-program) Print, then check that `dutchman-print --version` answers.
 2. Write a config for your printer. `init` asks for the printer type, its address, any
    key, password, or access code, and the slicer (PrusaSlicer, OrcaSlicer, CuraEngine, or
    none if you only add files that are already sliced), then writes a private config file.
