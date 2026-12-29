@@ -32,8 +32,17 @@ mkdir -p plain; echo '<!doctype html><title>Plain</title><h1>Plain page</h1>' > 
 python3 -m http.server 8999 -d plain >/dev/null 2>&1 & plain=$!
 sleep 1; open http://127.0.0.1:8999/; sleep 10; screencapture -x shots/plain-10.png; sleep 20; screencapture -x shots/plain-30.png
 kill $plain
+osascript -e 'tell application "Safari" to quit' || true; sleep 4; pkill -x Safari || true; sleep 1
 sudo safaridriver --enable
 python3 looks/safari.py || echo "safaridriver failed"
+# Chrome draws without a graphics card, so it shows the page itself, light and dark.
+chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+for mode in light dark; do
+  dark "$([ $mode = dark ] && echo true || echo false)"
+  "$chrome" --user-data-dir="$PWD/chrome-$mode" --no-first-run --no-default-browser-check --window-size=1280,800 http://127.0.0.1:8730/ >/dev/null 2>&1 & chromepid=$!
+  sleep 15; screencapture -x "shots/chrome-$mode.png"; kill $chromepid || true; sleep 2
+done
+dark false
 pgrep -fl DutchmanPrint
 first=$(pgrep -f 'DutchmanPrint.*--service')
 open "$app"; sleep 6

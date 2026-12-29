@@ -1,12 +1,16 @@
 """What Safari itself says about the first page: text, sizes, load times, and its own picture."""
-import base64, json, subprocess, time, urllib.request
+import base64, json, subprocess, time, urllib.error, urllib.request
 PAGE = "http://127.0.0.1:8730/"
 driver = subprocess.Popen(["safaridriver", "-p", "4444"])
 def call(method, path, body=None):
     data = json.dumps(body).encode() if body is not None else None
     request = urllib.request.Request("http://127.0.0.1:4444" + path, data, {"Content-Type": "application/json"}, method=method)
-    with urllib.request.urlopen(request, timeout=120) as answer:
-        return json.load(answer)["value"]
+    try:
+        with urllib.request.urlopen(request, timeout=120) as answer:
+            return json.load(answer)["value"]
+    except urllib.error.HTTPError as error:
+        print("safaridriver says:", error.read().decode(errors="replace")[:600], flush=True)
+        raise
 try:
     time.sleep(3)
     session = call("POST", "/session", {"capabilities": {"alwaysMatch": {"browserName": "safari"}}})["sessionId"]
