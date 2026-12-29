@@ -10,6 +10,7 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 CANDIDATE = r"-rc\.[1-9][0-9]*"
 HEADINGS = (
+    "Desktop app",
     "Safety",
     "Printers",
     "Slicing",

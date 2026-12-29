@@ -16,5 +16,5 @@
 - Print can run a program of yours when a print finishes, fails, or is stopped, or when a printer
   needs attention. See [Notifications](https://github.com/dutchman-cad/print/blob/main/docs/print.md#notifications).
 - Scripts can ask for JSON output and rely on [exit codes](https://github.com/dutchman-cad/print/blob/main/docs/print.md#exit-codes).
-- Downloads for Linux, macOS, and Windows include license files and SHA-256 checksums. The programs
-  are not signed, so macOS and Windows may ask before the first start.
+- Archives with the command line program for Linux, macOS, and Windows include license files and
+  SHA-256 checksums.
