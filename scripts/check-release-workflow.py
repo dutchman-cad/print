@@ -58,6 +58,10 @@ def check(text: str) -> None:
                 assert re.search(r'^ *python3 scripts/license-notices\.py ("\$target")\n'
                                  r' *python3 scripts/package-release\.py \1 "\$VERSION"$',
                                  run, re.IGNORECASE | re.MULTILINE), name
+            # Without the commit's time, every file in the Debian package would date from 1970.
+            if "package-deb.py" in run:
+                assert re.search(r"SOURCE_DATE_EPOCH=.*--format=%ct.*\n *export SOURCE_DATE_EPOCH\n"
+                                 r" *python3 scripts/package-deb\.py", run), name
             if "uses" in step and "upload-artifact" in step["uses"]:
                 assert step["with"]["overwrite"] == "true"
     for name, commands in INSTALLERS.items():
