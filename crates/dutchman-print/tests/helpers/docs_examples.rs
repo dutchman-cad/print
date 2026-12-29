@@ -167,9 +167,10 @@ fn check_command(source: &str, line: usize, command: &str) -> bool {
         let parsed = Args::try_parse_from(words(&expanded));
         assert!(
             parsed.is_ok()
-                || parsed
-                    .as_ref()
-                    .is_err_and(|e| e.kind() == clap::error::ErrorKind::DisplayHelp),
+                || parsed.as_ref().is_err_and(|e| matches!(
+                    e.kind(),
+                    clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+                )),
             "{source}:{line}: {command}: {}",
             parsed.err().map(|e| e.to_string()).unwrap_or_default()
         );

@@ -12,13 +12,14 @@ The `printers` backend supports individually configured local PrusaLink, OctoPri
 Snapmaker U1, Duet (standalone or with Duet Software Framework), Repetier-Server, and Bambu printers, and monitors Elegoo printers
 that speak SDCP and Snapmaker 2.0, J1, and Artisan printers.
 
-Build `dutchman-print` from this checkout with Rust 1.89 or newer:
+[Install a release](../README.md#install), or build `dutchman-print` from this checkout with
+Rust 1.89 or newer:
 
 ```sh
 cargo build --locked -p dutchman-print
 ```
 
-It is not released yet; testing uses simulated printers. Put the executable beside
+Testing uses simulated printers. Put the executable beside
 `dutchman` or on `PATH` to use `dutchman printers` and `dutchman print`.
 Before relying on a printer, work through the [hardware checklist](hardware-checklist.md).
 
