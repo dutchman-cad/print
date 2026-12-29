@@ -273,6 +273,10 @@ function activity(printers) {
 
 function start(document, window) {
   const find = (id) => document.getElementById(id);
+  // Set by the app's page only: ids go under Details, and a simulated bed needs no check.
+  const { app, simulated } = find("printer-list").dataset;
+  const seen = (list) =>
+    simulated ? list.map((printer) => ({ ...printer, needs_clearing: false })) : list;
   // Without a login that may be part of the address, and right behind a path of a proxy.
   const base = window.location.origin + window.location.pathname.replace(/[^/]*$/, "");
   const printers = { data: [], readAt: 0, problem: "" };
@@ -283,6 +287,17 @@ function start(document, window) {
   const drawn = new WeakMap();
   let timer = 0;
   let reading = false;
+  let ended = false;
+  document.addEventListener("dutchman-print-quit", () => {
+    ended = true;
+    clearTimeout(timer);
+  });
+  // The app's demo print asks for a look at once, instead of at the next quiet read.
+  let again = false;
+  document.addEventListener("dutchman-print-refresh", () => {
+    again = reading;
+    refresh();
+  });
   let historyTried = 0;
   let historyFor = "";
 
@@ -363,6 +378,11 @@ function start(document, window) {
       line.hidden = words === "";
     };
   }
+  function details(parent) {
+    const box = make("details", "", parent);
+    make("summary", "", box).textContent = "Details";
+    return box;
+  }
   function newCard(id) {
     const root = document.createElement("li");
     root.className = "card";
@@ -385,7 +405,7 @@ function start(document, window) {
       detail: field("detail", "", root),
       temperature: make("p", "", root),
       model: field("quiet", "Model: ", root),
-      id: field("quiet", "Id: ", root),
+      id: field("quiet", "Id: ", app ? details(root) : root),
       image: make("img", "", root),
       job: "",
       live: "",
@@ -446,7 +466,7 @@ function start(document, window) {
   }
   function drawPrinters() {
     const list = find("printer-list");
-    const ordered = printerOrder(printers.data);
+    const ordered = printerOrder(seen(printers.data));
     const present = new Set(ordered.map((printer) => printer.id));
     for (const [id, card] of cards) {
       if (!present.has(id)) {
@@ -495,7 +515,7 @@ function start(document, window) {
         : "",
     );
     if (printers.readAt) {
-      put(find("summary"), summary(printers.data));
+      put(find("summary"), summary(seen(printers.data)));
       put(find("updated"), readWords(printers.readAt, printers.problem, now));
       drawPrinters();
     } else {
@@ -528,11 +548,12 @@ function start(document, window) {
   }
 
   async function refresh() {
-    if (reading) return;
+    if (reading || ended) return;
     reading = true;
     clearTimeout(timer);
     try {
       await Promise.all([update(printers, "api/v1/printers"), update(queue, "api/v1/queue")]);
+      if (ended) return;
       if (printers.problem && queue.problem) {
         // Nothing answers, so asking for more would only add waiting.
         history.problem = printers.problem;
@@ -547,16 +568,23 @@ function start(document, window) {
         await update(history, `api/v1/history?limit=${HISTORY_SHOWN}`);
         if (!history.problem) historyFor = now;
       }
+      if (ended) return;
       await updateNames();
+      if (ended) return;
       draw();
     } finally {
       reading = false;
-      schedule();
+      if (again) {
+        again = false;
+        refresh();
+      } else {
+        schedule();
+      }
     }
   }
   function schedule() {
     clearTimeout(timer);
-    if (!document.hidden) timer = setTimeout(refresh, refreshDelay(printers.data));
+    if (!ended && !document.hidden) timer = setTimeout(refresh, refreshDelay(printers.data));
   }
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) clearTimeout(timer);

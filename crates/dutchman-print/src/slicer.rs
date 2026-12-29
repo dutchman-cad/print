@@ -458,6 +458,8 @@ impl Slicer {
         deadline: tokio::time::Instant,
         keep: usize,
     ) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String> {
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         let mut child = command
             .spawn()
             .map_err(|e| format!("Cannot run slicer: {e}. Set slicer.path to its executable."))?;

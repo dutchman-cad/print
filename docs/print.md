@@ -833,6 +833,158 @@ not queued is removed after an hour.
 `--json` prints the server's reply. It lists at most 100 jobs and says when more wait. It does not
 list jobs that the `print` command prepared: those belong to the command line.
 
+## Open the app
+
+Double-click **Dutchman Print** to open its farm page in your default browser.
+The icon starts the separate dutchman-print-app program; it has no window of its own
+and shows no console on Windows. Its `--version` prints its name and version.
+The command `dutchman-print open` uses the same opener. The `open` command stays
+running while it owns the service; closing its terminal ends that service.
+Double-click the icon again to get the page back after closing its tab. On macOS the icon
+program starts the service in the background and then ends, so it never looks stuck.
+
+On first open, Print uses the existing config chosen by `--config`,
+`DUTCHMAN_PRINT_CONFIG`, or the platform config path described above. When no
+config was selected and the default file is absent, it creates a private config
+there with one printer named **Try it out (simulated)**. This needs no printer,
+slicer, account, or download. An explicitly selected missing or damaged config is
+reported, never replaced.
+
+The top of the page links to printing from SolidCraft and from a slicer's Upload button.
+While the simulated printer is the only one, **Try a demo print** runs a one-minute print on
+it, from preparing a small built-in file to the history entry. Your click stands for the bed
+check, because a simulated bed has nothing on it. The service refuses the demo for any real
+printer.
+
+Choose **Add a printer** on the app page. **Find printers on my network**
+asks for announcements only when clicked, using the `find` command's four-second
+search and size limits. Choose a result by name, kind, and address, or choose
+**Enter it myself**. Every kind of real printer supported by `init` is listed. The fields explain
+where to find the printer's key, password, serial, access code, and other settings.
+Secrets stay in password inputs and are never returned by the setup API.
+Bambu also needs an independently checked certificate SHA-256 fingerprint.
+**Read printer certificate** reads it without logging in; compare it through an
+independent trusted source before choosing **Use this certificate after checking it**.
+
+**Check the connection** reads status once through the selected backend, with a
+15-second limit. It does not authorize any machine action or confirm the bed is
+clear. Saving is possible without a successful check. The form sets up printers
+for files that are already sliced; existing slicers and other printers are kept.
+The full config path is under **Details** below the form. Save uses `init --add`'s private,
+whole-file replacement and refuses if the file changed while the form was open
+or the file or folder cannot be changed safely.
+
+The current config format cannot mix simulated and real printers. To add the first
+real printer in place of the untouched first-open demo, leave **Remove the
+simulated printer** selected. This is off while there are unfinished jobs or queue
+entries, or saved state cannot be read. The demo's finished jobs and history are
+moved to a `simulated-jobs-*` folder in the data folder; nothing is deleted. History
+that also has a real printer's prints stays where it is. A customized simulated
+config is preserved and requires a separate config for real printers. Existing real-printer configs accept
+another real printer without replacing any other printer or comments.
+
+After saving, the page says **Starting again with your printer...**, and reconnects
+automatically. Print drains accepted requests and starts the same service again
+with the saved config. Running prints go on; this step never starts, cancels,
+stops, pauses, or heats a printer. If an action is still going out, Print stays
+running and the saved printer is used after the next start. Read that action's
+result, then use **Restart Print** to retry only the service restart. If the new
+service cannot start or restore its jobs, Print restores the previous config text
+and starts with it; the page identifies the printer that was not added and why.
+Rollback refuses to overwrite a config changed by another program. The rollback
+checkpoint is held in memory until restart, not across a forced process exit.
+`serve` does not provide these setup routes.
+
+The app keeps jobs and its bounded private app.log in your own data folder:
+
+| System | App data folder |
+|---|---|
+| Linux | `$XDG_DATA_HOME/dutchman-print`, or `~/.local/share/dutchman-print` when XDG_DATA_HOME is absent or relative |
+| macOS | `~/Library/Application Support/Dutchman Print` |
+| Windows | `%LOCALAPPDATA%\dutchman-print` |
+
+`--data-dir` and `DUTCHMAN_PRINT_DATA` override this folder. The app reports the
+folder in its log. Other commands, including `serve`, keep their temporary-folder
+default. To share the app's history or safety receipts with a command such as
+`stop`, select the same config and set `--data-dir` to the app's folder (or set
+`DUTCHMAN_PRINT_DATA`). Stop still reads fresh printer identity and asks for
+confirmation. CLI jobs and simulated CLI snapshots remain separate from service
+jobs: use `jobs` and `queue` against the running service to manage its jobs.
+For a simulated service print, use Stop through the job API or SolidCraft; CLI
+simulation snapshots cannot stop a service simulation.
+Those two commands use `--server`, not the data folder. For example,
+`dutchman-print jobs --server http://127.0.0.1:8731` and
+`dutchman-print queue --server http://127.0.0.1:8731 list` select an app on port 8731.
+
+Open always listens on 127.0.0.1. It checks the health response on ports 8730
+through 8739 and reuses a responding Dutchman Print service; other services are
+left alone, and a free port in that range is selected. Opening twice starts one
+service. The URL appears in the log and terminal; if the browser cannot open,
+copy that URL into your browser. Startup errors also open a small private HTML
+page that identifies the file or folder to fix. If the data folder cannot be used,
+that error page goes in a private folder in the system's temporary folder.
+
+The app page has the Print mark, version, license notices, and a privacy note.
+Print talks only to the printers and services you set up; the app also asks GitHub once a day
+whether there is a new version, and that request says nothing about you or your printers
+(GitHub sees your internet address, like any website). Local printer discovery runs only
+when you ask. The app uses the system browser and runs only the local programs you configure.
+
+The service checks GitHub's latest release about a minute after opening the app, at most
+once every 24 hours, including failed checks and reopening. `serve` and other commands never
+check. A quiet line announces a newer stable version with **See what's new and download**;
+Print never downloads or installs an update itself. **Not now** hides that version in this
+browser, using localStorage when available. About shows the last check time and quietly says
+if it could not check. A check cannot hold up Stop, Cancel, the page, or quitting.
+
+To switch off update checks, clear **Check once a day for a new version** under About. It takes
+effect at once and is saved in your config, with everything else in the file unchanged. For a
+layout Print cannot change safely, the page says that the setting was not saved. By hand, add
+this table, then quit and reopen Print:
+
+```text
+[app]
+check_for_updates = false
+```
+
+Leaving out `[app]` or `check_for_updates` means checks are on. Unknown fields and nonboolean
+values are refused. `app-update.json` privately keeps the last attempt time, the checked
+version if any, and whether the check failed; a damaged file is ignored. Each request has a
+ten-second time limit and a 256 KiB response limit, uses the system's trusted certificates,
+and follows no redirects. The fixed request contains only the public release path and
+Host, User-Agent `dutchman-print`, and Accept `application/json` headers. It includes no
+installed version, id, printer details, cookies, or credentials.
+
+**Quit Dutchman Print** appears only for a service opened as an app. Confirming
+it closes the local service in an orderly way. Prints already running go on;
+opening, reopening, and quitting never send Start, Stop, or Cancel. Quit waits for
+you to finish an action already in progress: read its result, then quit again.
+After quitting, the page says how to open Print again. Closing the browser tab
+leaves the service running. `serve` has no app quit route.
+
+An installer or script can do the same with the icon program's quit option,
+`--quit`. It quits only the app that uses your own data folder, waits up to 30
+seconds for an action already going out, and ends with 3 if the app is still running then.
+After an update, opening Print replaces the older version that may still be running in the
+same way.
+
+Two people can use Print on one computer. Each app keeps a random id in `app.id` in its
+data folder, so opening or quitting yours leaves the other person's alone.
+
+| App message | What to do |
+|---|---|
+| `An action is still in progress. Wait for its result, then quit Dutchman Print again.` | Read the Start, Stop, Cancel, or other changing request's result, then use Quit again. |
+| `Use Quit Dutchman Print on this app's page and confirm it.` | Use the app page's Quit button and confirmation. |
+| `Use Try a demo print on this app's page.` | Use the app page's button. |
+| `The demo print is only for the simulated printer. Your printers were left alone.` | Prepare and start your own file instead. |
+| `A demo print is already starting.` | Wait for it to appear on the printer's card. |
+| `The simulated printer is not idle. Wait until its print is done.` | Wait, then try again. |
+| `The simulated printer is being removed. Wait for Print to start again.` | Wait until the page shows your own printer. |
+| `Use the update setting on this app's page.` | Use the box under About. |
+| `The update setting could not be read. Reload the page and try again.` | Reload the page. |
+| `A printer is saved for the next start. Use Restart Print, then change the update setting.` | Restart Print first. |
+| `The update setting was not saved. Check that the config file is valid and that you can write to it, then try again.` | Fix the file, or set `check_for_updates` in it by hand. |
+
 ## Commands
 
 Use `--help` on the executable or any subcommand to see its commands and options.
@@ -1382,14 +1534,19 @@ the pending Start from being sent.
 | `history-pending.json` | Pending audit metadata changes and migration | None without audit changes |
 | `notify.json` | With [notifications](#notifications): an ended print, bed-clear record, attention change, or program about to start | None without one of those; never written without `[notify]` |
 | `history.jsonl` | Finished-job or bed-clear record; bounded journal compaction | None until a record is available; failed history storage can be retried by polling |
-| `history.lock`, `serve.lock` | Open/create for exclusive access | No periodic content writes |
+| `app.id` | Once, the first time the app opens with this data folder | None |
+| `app-update.json` | App-only update attempt, at most once every 24 hours; saved before the request and after its result | No writes between checks; none when checks are off |
+| `simulated-jobs-*/*` | The app starts with real printers while the saved jobs are the demo's: they are moved here, once | None |
+| `app.log` | The app's own messages, within a size limit | Only when there is something to say |
+| `open-error-*.html` | The app could not open | None |
+| `history.lock`, `serve.lock`, `open.lock` | Open/create for exclusive access | No periodic content writes |
 | `stop-*.json` | Best-effort receipt after successful Stop, shared by CLI and service | None without Stop |
 | `history-pending.damaged.json`, `simulation-*.history-pending.damaged.json` | Recovery copies an unreadable pending-history payload when possible | On loading damaged pending state, not a timer |
 | `simulation-*.json`, `simulation-*.printers.json` | CLI simulated or real-printer job snapshot, keyed by config path; commands save results and expiry | No background CLI timer; even a read command can reconcile history and save state |
 | `simulation-*.safety.json`, `simulation-*.printers.safety.json` | CLI safety checkpoints | During CLI commands, no background timer |
 | `simulation-*.history-pending.json`, `simulation-*.printers.history-pending.json` | CLI pending audit changes and migration | During CLI history reconciliation and actions |
 | `simulation-*.lock`, `simulation-*.printers.lock` | CLI opens/creates the matching exclusive state lock | No periodic content writes |
-| `jobs.new`, `saved.new`, `queue.new`, `safety.new`, `confirmations.new`, `history.new`, `history-pending.new`, `history-pending.damaged.new`, `notify.new`, `stop-*.new`, `simulation-*.new` | Atomic replacement scratch files; replace the final extension with `.new`, then rename over the destination | Same trigger as that state save; no independent timer |
+| `jobs.new`, `saved.new`, `queue.new`, `safety.new`, `confirmations.new`, `history.new`, `history-pending.new`, `history-pending.damaged.new`, `notify.new`, `app-update.new`, `stop-*.new`, `simulation-*.new` | Atomic replacement scratch files; replace the final extension with `.new`, then rename over the destination | Same trigger as that state save; no independent timer |
 | `*/input.3mf`, `*/input.stl`, `*/input.gcode`, or `*/input.bgcode`, `*/sliced.gcode`, `*/sliced.3mf`, `*/preview.png` | Upload, queue preparation copies, slicing and preview extraction in generated job folders | None without preparation; expiry removes old job folders |
 | `*/service-job` | An empty marker in each job folder that `serve` makes, so that a new start removes only its own unfinished folders, never the command line's | Once when the folder is made; removed with the folder |
 | `*/check/check.zip`, `*/check/*` | Temporary upload validation archive and bounded extracted archive entries; removed after validation | None without preparation |
@@ -1808,7 +1965,9 @@ screen, in light and dark.
 - **History:** the last ten entries.
 
 **The page only shows; it cannot start, stop, pause, or clear anything.** To stop a print, use Stop on
-the printer, in SolidCraft, or run `dutchman-print stop PRINTER`.
+the printer, in SolidCraft, or run `dutchman-print stop PRINTER`. When you open Print as an app, the
+page also has a form to add printers and a demo print for the simulated printer, and the id is
+under **Details** on each card; see [Open the app](#open-the-app).
 
 It reads every 5 seconds while a printer prints and every 30 seconds otherwise, and not at all
 while its tab is hidden. Each open page makes the service read its printers that often. When the
@@ -1922,6 +2081,9 @@ starts it again after a failure. Give it the same options and environment you us
 ```sh
 dutchman-print --data-dir ~/print-data service-file --output dutchman-print.service
 ```
+
+From an AppImage, the file starts the AppImage itself. Keep it in the same place, or write the
+file again after moving it.
 
 | Flag | Meaning |
 |---|---|
@@ -3585,8 +3747,8 @@ run on a branch only keeps build artifacts; a run on an existing version tag als
 a draft. The workflow never creates a tag, publishes a release, or marks one as latest.
 An existing draft or published release for that tag is refused, rather than replaced.
 A tag also needs a completely green CI run on `main` for its commit. If one target fails, rerun
-the failed jobs; no draft is created until every archive has its checksum, its files, and an
-executable program.
+the failed jobs; no draft is created until every archive and installer is there with its checksum,
+and every archive has its files and executable programs.
 
 A release candidate uses `X.Y.Z-rc.N`, with `N` counting from 1; other pre-release forms are not
 supported yet. Its draft is marked as a pre-release, which a final `X.Y.Z` draft never is.
@@ -3598,10 +3760,19 @@ supported yet. Its draft is marked as a pre-release, which a final `X.Y.Z` draft
 The version is changed for each candidate so that the program's `--version`, the archive names,
 the folder inside each archive, and the notes all name the candidate that was tested.
 
-Archives contain `dutchman-print`, `README.md`, `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt`,
+Archives contain `dutchman-print`, `dutchman-print-app` (the program behind the icon), `README.md`, `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt`,
 `RUST-LIBRARY-NOTICES.html`, and the version's changelog section as `CHANGELOG.md`, with an adjacent SHA-256 checksum. Linux x86_64 and
 ARM64, macOS ARM64 and x86_64, and Windows x86_64 are built with `--locked`, using the
 same runners and targets as Dutchman. The same changelog section supplies the draft notes.
+
+The same run builds the installers from the same programs, each with a checksum of its own:
+
+| File | Built by |
+|---|---|
+| `dutchman-print-X.Y.Z-x86_64-pc-windows-msvc-setup.exe` | `scripts/windows-installer.py` |
+| `dutchman-print-X.Y.Z-macos-universal.dmg` | `scripts/macos-dmg.sh` |
+| `dutchman-print-X.Y.Z-x86_64.AppImage`, `-aarch64.AppImage`, and their `.zsync` update files | `scripts/package-appimage.sh` |
+| `dutchman-print_X.Y.Z_amd64.deb`, `_arm64.deb` | `scripts/package-deb.py` |
 
 `THIRD-PARTY-NOTICES.txt` lists the Rust crates in that target's program, with each one's version,
 license, repository, and license and notice texts. `scripts/license-notices.py <target>` writes it
@@ -3621,8 +3792,8 @@ on GitHub. Publishing is never a workflow step.
 
 ### Package managers
 
-`scripts/package-managers.py` writes the Homebrew formula, winget manifests, Scoop manifest, and
-Arch package for a final release. It only writes files: a person publishes them, after the
+`scripts/package-managers.py` writes the Homebrew formula and cask, winget manifests, Scoop manifest,
+and Arch package for a final release. It only writes files: a person publishes them, after the
 release itself is published. Do not add an install command to the guide before its package exists.
 
 1. Check out the release tag, download the checksums, and write the packages into a new folder:
@@ -3641,13 +3812,13 @@ release itself is published. Do not add an install command to the guide before i
 | Package manager | Try it | Publish it |
 |---|---|---|
 | Homebrew | In a local tap: `brew audit --strict --formula`, `brew install`, `brew test`, then `brew services start dutchman-print` and `stop` | Commit `homebrew/Formula/dutchman-print.rb` to `Formula/` in `dutchman-cad/homebrew-tap` |
+| Homebrew app | In a local tap: `brew audit --strict --cask`, `brew install --cask`, open the app, then `brew uninstall --cask` | Commit `homebrew/Casks/dutchman-print-app.rb` to `Casks/` in `dutchman-cad/homebrew-tap` |
 | winget | `winget validate --manifest FOLDER`, then `winget install --manifest FOLDER` | Open a pull request in `microsoft/winget-pkgs` with the `winget/manifests` folders |
 | Scoop | `scoop install PATH\dutchman-print.json` | Commit `scoop/bucket/dutchman-print.json` to `bucket/` in `dutchman-cad/scoop-bucket` |
 | Arch | In `arch/`: `makepkg --printsrcinfo` matches `.SRCINFO`, then `makepkg -si` | Push `PKGBUILD`, `.SRCINFO`, and `dutchman-print-bin.install` to the AUR repository `dutchman-print-bin` |
 
 No package starts Print by itself. Homebrew can run it with `brew services start dutchman-print`,
-without `sudo`. The others point to `dutchman-print service-file`, so publish them only for a
-release that has that command.
+without `sudo`. The Homebrew app, winget, and Scoop install an icon that opens Print.
 
 ### Release checks
 

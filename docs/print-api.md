@@ -14,11 +14,26 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 
 | Method and path | Request | Success |
 |---|---|---|
-| `GET /healthz` | No body | 200, `{"service":"dutchman-print","api":1}` for Dutchman Print; optional `last_save_failed_at` (Unix seconds) after a failed state save |
+| `GET /healthz` | No body | 200, `{"service":"dutchman-print","api":1}` for Dutchman Print; optional `last_save_failed_at` (Unix seconds) after a failed state save. A service started as an [app](#app-quit) adds `app`, the random id from its data folder, and `version` |
 | `GET /` | No body | 200, the read-only [farm page](print.md#farm-page) of Dutchman Print as `text/html`; not part of the job API. 404 when turned off |
 | `GET /farm` | No body | The same page as `/` |
 | `GET /farm.js` | No body | 200, the farm page's script |
 | `GET /farm.css` | No body | 200, the farm page's style sheet |
+| `GET /icon.png` | No body | 200, the compiled Print mark as `image/png`; same page policy |
+| `GET /notices` | No body | 200, the text of NOTICE as `text/plain`; third-party notices are beside the program |
+| `GET /app.js` | No body | 200, app quit controls; route exists only in app mode |
+| `GET /update.js` | No body | 200, app-only update notice script; 404 in `serve` |
+| `GET /app/update` | No body | 200, in-memory [app update status](#app-update-status); 404 in `serve` |
+| `POST /app/update` | `{"enabled": true}` or `{"enabled": false}`; app proof header; at most 4,096 bytes | 200, the new [app update status](#app-update-status), saved in the config; app mode only |
+| `POST /app/demo-print` | No body; app proof header | 200, the started job on the simulated printer, described in [App demo print](#app-demo-print); app mode only |
+| `POST /app/quit` | No body; `X-Dutchman-Print-App: quit` | 200, message described in [App quit](#app-quit); route exists only in app mode |
+| `GET /printer.js` | No body | 200, app printer setup script; app mode only |
+| `GET /app/printers` | No body | 200, local config metadata described in [App printer setup](#app-printer-setup); app mode only |
+| `POST /app/printers/find` | Empty JSON object; app proof header | 200, bounded network discovery results; app mode only |
+| `POST /app/printers/check` | Printer form JSON; app proof header; at most 4,096 bytes | 200, one read-only status result; app mode only |
+| `POST /app/printers/certificate` | Bambu form JSON; app proof header; at most 4,096 bytes | 200, observed certificate SHA-256 and trust guidance; app mode only |
+| `POST /app/printers/save` | Printer form JSON with revision; app proof header; at most 4,096 bytes | 200, saved for restart; app mode only |
+| `POST /app/printers/restart` | Empty JSON object; app proof header | 200, orderly service restart requested; app mode only |
 | `GET /api/v1/history` | Optional `printer`, `outcome`, `since`, `limit`, and `format` (`json` or `csv`) query fields | 200, array of history records, newest first; `text/csv` with `format=csv` |
 | `GET /api/v1/history/summary` | Optional `printer` and `since` query fields | 200, per-printer and total job counts, rates, and print times |
 | `GET /api/v1/printers` | No body | 200, array of printer objects |
@@ -66,6 +81,141 @@ these browser headers are allowed.
 GET routes also accept HEAD (without a response body). HEAD `/healthz` passes through
 authentication and initialization; only GET `/healthz` bypasses them. Unsupported methods
 return 405 with `Allow`; unknown paths return 404 after the same guards.
+
+## App quit
+
+A service started by `dutchman-print open` or the icon program serves a page titled
+Dutchman Print, with its version, license, private config setup guidance when simulated,
+and a Quit button. The normal farm script remains read-only; only the app script can
+quit the service or ask for a demo print. The page's strict content policy permits only its compiled local assets.
+The icon, notices, and app script use the same authentication and page setting as the farm.
+These routes read no job files, so damaged saved state cannot prevent opening the page or quitting.
+
+POST /app/quit exists only in app mode; `serve` returns 404. GET cannot quit (405
+in app mode). The request must pass the usual Host, origin, fetch-site, content-type,
+and login guards, and must include the custom header `X-Dutchman-Print-App: quit`.
+There is no cross-origin access permission. No printer confirmation token is consumed;
+this is a local process action, never a machine action.
+
+Without the header, 403 reports
+`Use Quit Dutchman Print on this app's page and confirm it.`
+While another changing request is in progress, 409 reports
+`An action is still in progress. Wait for its result, then quit Dutchman Print again.`
+Those errors use the existing JSON error envelope and make no statement about the
+other request's delivery. They never acquire a printer lock or delay Stop or Cancel.
+On success the reply is:
+
+```json
+{"message":"Dutchman Print has quit. Prints already running go on. Open Dutchman Print again to return."}
+```
+
+The existing orderly shutdown drains accepted requests before releasing printer
+connections. Quit itself never sends, cancels, stops, retries, expires, or forgets a job.
+The browser replaces the farm with the quit message and opening instructions.
+
+## App demo print
+
+`POST /app/demo-print` runs one whole print on the simulated printer: it prepares a small
+built-in G-code file, records the bed check, and starts it, like any other job. It has the same
+guards as `/app/quit`, including `X-Dutchman-Print-App: quit`, and takes no input. It is refused
+with 409 unless the running service has exactly one printer and that printer is simulated, and
+also while that printer is not idle, is being removed, or a demo print is already starting.
+No request can make it use a real printer.
+
+## App update status
+
+Only the app's service checks for releases. `GET /app/update` returns an in-memory JSON
+snapshot without doing network or disk work, even with unreadable saved jobs. `POST /app/update`
+changes `check_for_updates` in the config, keeps the rest of the file as it is, follows the choice
+at once, and returns the new status; it is refused with 409 while a saved printer waits for a restart
+or when the file cannot be changed safely. The route has the
+farm page's login, Host, and page-enabled guards. `GET /update.js` has the same guards and
+strict local asset policy. Neither route exists in `serve`; HEAD returns no body.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `enabled` | boolean | Whether the app's update check is switched on |
+| `last_checked` | integer or null | Unix seconds of the last attempt, including failed attempts; null before the first attempt |
+| `latest` | string or null | Validated newer stable version as X.Y.Z, or null when there is no news; a previously found version can remain after a failed check |
+| `failed` | boolean | The most recent attempt could not finish; false before the first attempt |
+
+The browser constructs the release link from the validated version and never displays
+release-supplied prose or links. Dismissing a version affects only that browser's optional
+localStorage. There is no automatic download or installation.
+
+Print talks only to the printers and services you set up; the app also asks GitHub once a day
+whether there is a new version, and that request says nothing about you or your printers
+(GitHub sees your internet address, like any website). The page's box, or
+`check_for_updates = false` in `[app]` and a new start, switches this off; it defaults to true. Checks start about
+a minute after app opening, have a ten-second limit and 256 KiB answer limit, and never delay
+Stop, Cancel, pages, or quit. They use only the fixed latest-release endpoint, system TLS
+trust, and User-Agent `dutchman-print`, with no redirects or credentials. The app's private
+`app-update.json` caches attempts across restarts for 24 hours, including failures; damaged
+cache files are ignored. See [Open the app](print.md#open-the-app).
+
+## App printer setup
+
+These routes exist only in app mode on this computer; `serve` returns 404.
+Changing routes require POST, the same Host, origin, fetch-site, content-type,
+and login checks as `/app/quit`, and `X-Dutchman-Print-App: quit`.
+They have a 4,096-byte request limit. No printer confirmation is issued or consumed.
+Opening the form reads local metadata; it never initiates discovery or a status check.
+The separate app-only script uses labeled fields and password inputs for secrets.
+
+`GET /app/printers` returns `path` (the full config file path), `revision` (an opaque
+snapshot identifier), `simulated`, `can_remove_simulated`, `pending_restart`
+(booleans), and `message`. It returns no saved printer fields or credentials.
+The revision detects concurrent edits; saving also compares the actual file text
+and canonical target immediately before the private whole-file replacement.
+
+Form JSON contains `kind`, `name`, `address`, and only the fields for that kind:
+`api_key`, `username`, `password`, `serial`, `access_code`, `cert_sha256`, `profile`,
+`slug`, and numeric `nozzle_diameter`. Save also takes `revision` and optional
+`remove_simulated` (default false). Unknown JSON fields are refused without echoing
+submitted values. Every kind accepted by `init` is supported, including simulated;
+new printers take already sliced files. Bambu requires an independently checked
+certificate fingerprint and keeps experimental control disabled.
+
+Find uses the existing four-second `find` search without identification probes;
+its result contains `printers` (each with `name`, `kind`, and `address`) and `notes`.
+Check uses the backend's one-shot status read with a 15-second limit; its reply
+contains `message` and `checked` (true only after a status read that is not offline).
+It never returns backend diagnostics, addresses, serials,
+keys, passwords, or codes. Failed login guidance names the credential fields;
+connection guidance names the address and, for Bambu, serial and certificate.
+`POST /app/printers/certificate` uses the existing bounded Bambu `fingerprint`
+reader, with no login or machine action. It returns only `cert_sha256` and `message`;
+the person must compare it independently and explicitly select it before saving.
+Only one search, certificate read, or connection check may run at once per app. No check result is
+required to save, and no setup operation sends machine actions.
+
+Save returns `saved: true` and `message`. It uses the same renderer, validation,
+and private replacement as `init --add`. Duplicate names, stale revisions, changed
+file text or targets, and unsafe file/folder permissions are refused. A second
+save waits for the first saved printer's restart. Existing real printers and
+comments remain unchanged. The untouched first-open simulated config can be
+replaced only with explicit removal and no unfinished jobs or queue entries.
+The app page selects this removal when it is possible. Finished demo jobs are moved
+to a `simulated-jobs-*` folder in the data folder, never deleted.
+Customized simulated configs and mixing real and simulated kinds are refused.
+While demo removal awaits restart, new preparations and starts are refused;
+Stop and Cancel remain available.
+
+Restart returns `message: "Starting again with your printer..."` and uses the
+existing orderly shutdown. The same process starts the service again with the
+same config, data folder, and port range. Existing actions are drained; they are
+never repeated. A changing request already in progress produces 409 and keeps
+Print running, with guidance to use the saved printer after the next start and
+retry the service restart. A failed start or job restore restores the previous
+config text and starts with it. The reconnected page identifies the printer not
+added and identifies a config, saved-job, local-port, or service startup failure. Rollback uses
+the same concurrent-edit check and refuses to overwrite external changes.
+The rollback checkpoint lasts until restart in the current process.
+
+Errors use the existing JSON error envelope: 400 for invalid fields, 403 for
+missing proof or another origin, 409 for a concurrent edit, busy service, or unsafe
+replacement, and 413 for an oversized body. Setup errors use fixed messages and
+do not contain submitted credentials. GET cannot perform any changing operation.
 
 ## Prepare a job
 
