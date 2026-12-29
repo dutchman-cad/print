@@ -193,9 +193,8 @@ async fn launch_service(
 /// The service an opener may show: its own app's, or a `serve` (which has no version here).
 async fn own_service(data: &std::path::Path, first: u16) -> Option<(SocketAddr, Option<String>)> {
     let own = files::app_id(data);
-    for port in ports(first) {
-        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        match look(address).await {
+    for (address, found) in look_at_all(first).await {
+        match found {
             Some(Found::Serve) => return Some((address, None)),
             Some(Found::App { id, version }) if Some(&id) == own.as_ref() => {
                 return Some((address, Some(version)))
@@ -515,6 +514,16 @@ async fn look(address: SocketAddr) -> Option<Found> {
     })
 }
 
+/// Looks at every port at the same time and answers in port order. Windows takes its time to
+/// refuse a closed port, so one after the other would cost seconds at every start.
+async fn look_at_all(first: u16) -> Vec<(SocketAddr, Option<Found>)> {
+    futures_util::future::join_all(ports(first).map(|port| async move {
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        (address, look(address).await)
+    }))
+    .await
+}
+
 /// How asking the app's own service to quit ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Quit {
@@ -531,9 +540,8 @@ pub async fn quit(data: Option<PathBuf>, first_port: u16) -> Result<Quit, String
     let Some(id) = files::app_id(&data) else {
         return Ok(Quit::Done);
     };
-    for port in ports(first_port) {
-        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        if matches!(look(address).await, Some(Found::App { id: found, .. }) if found == id) {
+    for (address, found) in look_at_all(first_port).await {
+        if matches!(found, Some(Found::App { id: found, .. }) if found == id) {
             return Ok(quit_at(address, Duration::from_secs(30)).await);
         }
     }

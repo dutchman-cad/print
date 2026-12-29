@@ -619,3 +619,32 @@ fn app_quit_page_script_uses_a_synthetic_dom() {
         Err(error) => panic!("Cannot test the app page script: {error}"),
     }
 }
+
+#[tokio::test]
+async fn ports_that_never_answer_cost_one_wait_and_not_ten() {
+    let mut silent = Vec::new();
+    for _ in 0..50 {
+        silent.clear();
+        let first = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = first.local_addr().unwrap().port();
+        silent.push(first);
+        for port in super::ports(port).skip(1) {
+            if let Ok(next) = tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+                silent.push(next);
+            }
+        }
+        if silent.len() == 10 {
+            break;
+        }
+    }
+    assert_eq!(silent.len(), 10, "no ten free ports in a row");
+    let first = silent[0].local_addr().unwrap().port();
+    let before = std::time::Instant::now();
+    let found = super::look_at_all(first).await;
+    let took = before.elapsed();
+    assert!(found.iter().all(|(_, found)| found.is_none()));
+    let order: Vec<u16> = found.iter().map(|(address, _)| address.port()).collect();
+    assert_eq!(order, super::ports(first).collect::<Vec<_>>());
+    // One after the other this is five seconds.
+    assert!(took < Duration::from_secs(3), "took {took:?}");
+}
