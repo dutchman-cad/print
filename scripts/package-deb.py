@@ -2,6 +2,8 @@
 """Package both Print programs as a reproducible Debian package without dpkg."""
 
 import argparse
+from email.utils import formatdate
+import gzip
 import hashlib
 import io
 import os
@@ -13,6 +15,23 @@ TARGETS = {"x86_64-unknown-linux-gnu": "amd64", "aarch64-unknown-linux-gnu": "ar
 PROGRAMS = ("dutchman-print", "dutchman-print-app")
 NOTICES = ("THIRD-PARTY-NOTICES.txt", "RUST-LIBRARY-NOTICES.html")
 METAINFO = "io.github.dutchman_cad.dutchman_print.metainfo.xml"
+
+
+COPYRIGHT = """Dutchman Print
+Upstream: https://github.com/dutchman-cad/print
+License: Apache-2.0
+
+The whole license is in the LICENSE file beside this one, and on Debian systems in
+/usr/share/common-licenses/Apache-2.0.
+"""
+
+
+def changelog(version: str, epoch: int) -> bytes:
+    """Debian's own form of a changelog; the real one is with the release."""
+    text = (f"dutchman-print ({version}) stable; urgency=medium\n\n"
+            "  * See https://github.com/dutchman-cad/print/releases for what is new.\n\n"
+            f" -- Dutchman CAD <noreply@github.com>  {formatdate(epoch)[:-5]}+0000\n")
+    return gzip.compress(text.encode(), 9, mtime=0)
 
 
 def debian_version(version: str) -> str:
@@ -34,9 +53,7 @@ def inputs(root: Path, binaries: Path) -> dict[str, tuple[int, bytes]]:
         files[f"{doc}/{name}"] = (0o644, read_input(binaries / name))
     license_text = read_input(root / "LICENSE")
     notice = read_input(root / "NOTICE")
-    files[f"{doc}/copyright"] = (0o644, b"Dutchman Print\n"
-                                b"Upstream: https://github.com/dutchman-cad/print\n"
-                                b"License: Apache-2.0\n\n" + notice + b"\n" + license_text)
+    files[f"{doc}/copyright"] = (0o644, COPYRIGHT.encode() + b"\n" + notice)
     files[f"{doc}/LICENSE"] = (0o644, license_text)
     files[f"{doc}/NOTICE"] = (0o644, notice)
     for source, destination in (
@@ -88,6 +105,7 @@ def package(target: str, version: str, binaries: Path | None = None,
     if not 0 <= epoch <= 999999999999:
         raise ValueError("SOURCE_DATE_EPOCH must be a nonnegative integer of at most 12 digits.")
     files = inputs(root, binaries if binaries is not None else root / "target" / target / "release")
+    files["usr/share/doc/dutchman-print/changelog.gz"] = (0o644, changelog(version, epoch))
     control = (f"Package: dutchman-print\nVersion: {version}\nSection: graphics\nPriority: optional\n"
                f"Architecture: {TARGETS[target]}\nMaintainer: Dutchman CAD <noreply@github.com>\n"
                "Depends: libc6 (>= 2.36), xdg-utils\n"

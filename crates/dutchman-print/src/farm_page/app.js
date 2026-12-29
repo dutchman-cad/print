@@ -1,5 +1,6 @@
 "use strict";
 // Only the app session loads this file. It can quit the local service, never command a printer.
+// Add your own printer is handled by the separate app-only printer.js form.
 const quit = document.getElementById("quit-app");
 const confirmQuit = document.getElementById("confirm-quit");
 const result = document.getElementById("quit-result");

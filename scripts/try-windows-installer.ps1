@@ -49,9 +49,16 @@ function Install([string]$version, [string[]]$extra = @(), [int]$expected = 0) {
         "/LOG=`"$work\install-$version.log`"") + $extra) $expected
 }
 function Uninstall([string[]]$extra = @(), [int]$expected = 0) {
-    # /SILENT keeps the original uninstaller process waiting for its child.
-    Run (Join-Path $install 'unins000.exe') (@('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
+    # Start what Windows starts from its list of installed apps: the name can count up from unins000.
+    $entry = $registry.OpenSubKey($keyName)
+    Assert ($null -ne $entry) 'Nothing to uninstall is registered'
+    try { $program = ([string]$entry.GetValue('UninstallString')).Trim('"') } finally { $entry.Dispose() }
+    Run $program (@('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
         "/LOG=`"$work\uninstall.log`"") + $extra) $expected
+    if ($expected -ne 0) { return }
+    # The uninstaller removes itself last, shortly after its first process has ended.
+    for ($i = 0; $i -lt 100 -and (Test-Path $program); $i++) { Start-Sleep -Milliseconds 100 }
+    Assert (-not (Test-Path $install)) "Uninstall left files: $(Get-ChildItem $install -Name -ErrorAction SilentlyContinue)"
 }
 function CheckInstalled([string]$version) {
     foreach ($name in @('dutchman-print.exe', 'dutchman-print-app.exe', 'LICENSE', 'NOTICE',
@@ -139,22 +146,6 @@ function Keys($process, [string]$keys, [int]$delay = 200) {
     [Windows.Forms.SendKeys]::SendWait($keys)
     if ($delay -gt 0) { Start-Sleep -Milliseconds $delay }
 }
-function ClearLaunchCheckbox($process) {
-    $element = WizardElement $process
-    $nodes = $element.FindAll([System.Windows.Automation.TreeScope]::Descendants,
-        [System.Windows.Automation.Condition]::TrueCondition)
-    foreach ($node in $nodes) {
-        if (-not $node.Current.IsOffscreen -and $node.Current.Name -eq 'Open Dutchman Print now') {
-            $toggle = $node.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
-            if ($toggle.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) {
-                $node.SetFocus()
-                Keys $process ' '
-            }
-            return
-        }
-    }
-    throw 'The launch checkbox was not found'
-}
 function CaptureWizard([string]$theme) {
     $process = Start-Process (SetupFile '0.1.0') -ArgumentList '/SP-' -PassThru
     try {
@@ -176,8 +167,10 @@ function CaptureWizard([string]$theme) {
         Capture $process "$theme-05-progress"
         WaitText $process 'Completing the Dutchman Print'
         Capture $process "$theme-06-finish"
-        # Clear the only finish-page checkbox using the keyboard; never launch even the stand-in.
-        ClearLaunchCheckbox $process
+        # The launch checkbox has the focus; Inno's list doesn't offer it by name to automation.
+        # Clear it, and keep a picture as the proof; never launch even the stand-in.
+        Keys $process ' '
+        Capture $process "$theme-07-finish-not-opening"
         Keys $process '{TAB}'
         Keys $process '{ENTER}'
         if (-not $process.WaitForExit(30000)) { throw 'Wizard did not finish' }

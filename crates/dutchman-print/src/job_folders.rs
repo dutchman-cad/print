@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 /// Written into each folder the service makes. The start-up sweep removes no folder without it,
 /// so folders of the command line, which can share the data folder, are never touched.
-pub(super) const MARKER: &str = "service-job";
+pub(crate) const MARKER: &str = "service-job";
 const MAX_ENTRIES: usize = 100_000;
 const MAX_STATE: u64 = 16 << 20;
 

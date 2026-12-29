@@ -26,18 +26,34 @@ pub(crate) async fn page_for(session: Option<&crate::app::Session>) -> Response 
     };
     let mut html = HTML.replace("<title>Print farm</title>", "<title>Dutchman Print</title>")
         .replace("<h1>Print farm</h1>", "<h1><img class=\"app-mark\" src=\"icon.png\" alt=\"\"> Dutchman Print</h1>")
-        .replace("</head>", "<link rel=\"icon\" href=\"icon.png\" type=\"image/png\"><script src=\"app.js\" defer></script></head>");
-    let demo = session.demo_config.as_ref().map_or_else(String::new, |path| {
-        // Show a literal command argument, with quoting for the user's platform shell.
-        let argument = config_argument(path);
-        format!("<section aria-labelledby=\"add-printer\"><h2 id=\"add-printer\">Add your own printer</h2><p>This printer is simulated. To set up your own printer, run this in your terminal (PowerShell on Windows): <code>dutchman-print --config {} init --force</code>. This replaces the simulated setup. After setup, quit Print and open it again.</p><p>Configuration: <code>{}</code>.</p></section>", crate::app::files::escape(&argument), crate::app::files::escape(&path.display().to_string()))
+        .replace("</head>", "<link rel=\"icon\" href=\"icon.png\" type=\"image/png\"><script src=\"app.js\" defer></script><script src=\"update.js\" defer></script></head>");
+    let demo = session.printer_form.as_ref().map_or_else(|| {
+        session.demo_config.as_ref().map_or_else(String::new, |path| format!("<section><h2>Add your own printer</h2><p>Configuration: <code>{}</code>. For terminal setup, use init --force, then open Print again.</p></section>", crate::app::files::escape(&path.display().to_string())))
+    }, |form| {
+        format!(r#"<section id="printer-setup" aria-labelledby="add-printer"><h2 id="add-printer">Add your own printer</h2>
+<p>Saving adds one printer to <code>{}</code>. Other printers and comments stay in place. Print starts again to read the file; prints already running go on. This form sets up files that are already sliced.</p>
+<p id="printer-setup-note">Find a printer or enter its settings here.</p>
+<button id="printer-find" type="button">Find printers on my network</button>
+<button id="printer-manual" type="button">Enter it myself</button>
+<ul id="printer-found"></ul><div id="printer-fields" hidden></div>
+<p id="printer-result" role="status" aria-live="polite"></p>
+<button id="printer-restart" type="button" hidden>Restart Print</button></section>"#, crate::app::files::escape(&form.path.display().to_string()))
     });
+    if session.printer_form.is_some() {
+        html = html.replace(
+            "</head>",
+            "<script src=\"printer.js\" defer></script></head>",
+        );
+    }
+    html = html.replace("<main>", "<main><p id=\"update-news\" class=\"quiet\" role=\"status\" hidden><span id=\"update-title\"></span> <a id=\"update-link\" rel=\"noreferrer\">See what's new and download</a> <button id=\"update-dismiss\" type=\"button\">Not now</button></p>");
     let extra = format!(
         r#"{demo}
 <section aria-labelledby="about"><h2 id="about">About Dutchman Print</h2>
 <p>Version {}. Apache License 2.0. <a href="notices">License notices</a>.
 Third-party notices are beside the program.</p>
-<p>Print talks to the printers and services you set up, can look for printers on your local network when you ask, and sends nothing to Dutchman.</p>
+<p>Print talks only to the printers and services you set up; the app also asks GitHub once a day whether there is a new version, and that request says nothing about you or your printers (GitHub sees your internet address, like any website). To switch this off, set <code>check_for_updates = false</code> in the <code>[app]</code> table of your config and quit and reopen Print. Local printer discovery runs only when you ask. Print sends nothing to Dutchman.</p>
+<p id="update-status" class="quiet">Waiting to check for a new version.</p>
+<p id="update-checked" class="quiet"></p>
 <button id="quit-app" type="button">Quit Dutchman Print</button>
 <div id="confirm-quit" hidden><p>Quit Dutchman Print? Prints already running go on.</p>
 <button id="quit-confirm" type="button">Yes, quit Dutchman Print</button>
@@ -50,16 +66,11 @@ Third-party notices are beside the program.</p>
     response.extensions_mut().insert(OwnFile);
     response
 }
-fn config_argument(path: &std::path::Path) -> String {
-    let text = path.display().to_string();
-    #[cfg(not(windows))]
-    {
-        format!("'{}'", text.replace('\'', "'\"'\"'"))
-    }
-    #[cfg(windows)]
-    {
-        format!("'{}'", text.replace('\'', "''"))
-    }
+pub(crate) async fn printer_script() -> Response {
+    file(
+        "text/javascript; charset=utf-8",
+        include_str!("farm_page/printer.js"),
+    )
 }
 pub(crate) async fn icon() -> Response {
     let mut response = (
@@ -77,6 +88,12 @@ pub(crate) async fn app_script() -> Response {
     file(
         "text/javascript; charset=utf-8",
         include_str!("farm_page/app.js"),
+    )
+}
+pub(crate) async fn update_script() -> Response {
+    file(
+        "text/javascript; charset=utf-8",
+        include_str!("farm_page/update.js"),
     )
 }
 pub(crate) async fn script() -> Response {
@@ -105,7 +122,15 @@ pub(crate) async fn policy(request: Request, next: Next) -> Response {
 pub(crate) fn owns(path: &str) -> bool {
     matches!(
         path,
-        "/" | "/farm" | "/farm.js" | "/farm.css" | "/icon.png" | "/notices" | "/app.js"
+        "/" | "/farm"
+            | "/farm.js"
+            | "/farm.css"
+            | "/icon.png"
+            | "/notices"
+            | "/app.js"
+            | "/update.js"
+            | "/app/update"
+            | "/printer.js"
     )
 }
 
@@ -132,6 +157,8 @@ mod tests {
             "/icon.png",
             "/notices",
             "/app.js",
+            "/update.js",
+            "/app/update",
         ] {
             assert!(owns(path));
         }
