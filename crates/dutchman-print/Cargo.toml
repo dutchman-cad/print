@@ -66,3 +66,7 @@ name = "dutchman-fake-slicer"
 path = "tests/helpers/fake-slicer.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "dutchman-print-app"
+path = "src/bin/dutchman-print-app.rs"

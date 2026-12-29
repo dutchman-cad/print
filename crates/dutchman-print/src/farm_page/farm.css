@@ -47,7 +47,7 @@ code { font-family: ui-monospace, monospace; }
 nav { display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; }
 a { padding: 0.35rem 0; color: var(--link); }
 a:focus-visible { outline: 3px solid var(--link); outline-offset: 2px; }
-.quiet { color: var(--quiet); font-size: 0.9rem; }
+.quiet { color: var(--quiet); font-size: 1rem; }
 .notice {
   padding: 0.6rem 0.8rem;
   border: 1px solid var(--wait);
@@ -93,3 +93,7 @@ ol.rows .main::before { content: counter(place) ". "; }
 @media (min-width: 60rem) {
   body { padding: 1.5rem 2rem; }
 }
+
+.app-mark { width: 2rem; height: 2rem; vertical-align: middle; }
+button { font: inherit; padding: 0.5rem 0.8rem; margin: 0.5rem 0.5rem 0.5rem 0; cursor: pointer; }
+button:focus-visible { outline: 3px solid var(--link); outline-offset: 2px; }

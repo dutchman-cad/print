@@ -833,6 +833,82 @@ not queued is removed after an hour.
 `--json` prints the server's reply. It lists at most 100 jobs and says when more wait. It does not
 list jobs that the `print` command prepared: those belong to the command line.
 
+## Open the app
+
+Double-click **Dutchman Print** to open its farm page in your default browser.
+The icon starts the separate dutchman-print-app program; it has no window of its own
+and shows no console on Windows. Its `--version` prints its name and version.
+The command `dutchman-print open` uses the same opener. The `open` command stays
+running while it owns the service; closing its terminal ends that service.
+Double-click the icon again to get the page back after closing its tab. On macOS the icon
+program starts the service in the background and then ends, so it never looks stuck.
+
+On first open, Print uses the existing config chosen by `--config`,
+`DUTCHMAN_PRINT_CONFIG`, or the platform config path described above. When no
+config was selected and the default file is absent, it creates a private config
+there with one printer named **Try it out (simulated)**. This needs no printer,
+slicer, account, or download. An explicitly selected missing or damaged config is
+reported, never replaced. The page shows the config's full path and the setup
+command. To replace the demo with your own printer, run
+`dutchman-print --config config.toml init --force` with that full path in place of
+config.toml, answer the setup questions, then quit Print and open it again.
+This replaces the demo config; `init --add` cannot mix simulated and real printers.
+
+The app keeps jobs and its bounded private app.log in your own data folder:
+
+| System | App data folder |
+|---|---|
+| Linux | `$XDG_DATA_HOME/dutchman-print`, or `~/.local/share/dutchman-print` when XDG_DATA_HOME is absent or relative |
+| macOS | `~/Library/Application Support/Dutchman Print` |
+| Windows | `%LOCALAPPDATA%\dutchman-print` |
+
+`--data-dir` and `DUTCHMAN_PRINT_DATA` override this folder. The app reports the
+folder in its log. Other commands, including `serve`, keep their temporary-folder
+default. To share the app's history or safety receipts with a command such as
+`stop`, select the same config and set `--data-dir` to the app's folder (or set
+`DUTCHMAN_PRINT_DATA`). Stop still reads fresh printer identity and asks for
+confirmation. CLI jobs and simulated CLI snapshots remain separate from service
+jobs: use `jobs` and `queue` against the running service to manage its jobs.
+For a simulated service print, use Stop through the job API or SolidCraft; CLI
+simulation snapshots cannot stop a service simulation.
+Those two commands use `--server`, not the data folder. For example,
+`dutchman-print jobs --server http://127.0.0.1:8731` and
+`dutchman-print queue --server http://127.0.0.1:8731 list` select an app on port 8731.
+
+Open always listens on 127.0.0.1. It checks the health response on ports 8730
+through 8739 and reuses a responding Dutchman Print service; other services are
+left alone, and a free port in that range is selected. Opening twice starts one
+service. The URL appears in the log and terminal; if the browser cannot open,
+copy that URL into your browser. Startup errors also open a small private HTML
+page that identifies the file or folder to fix. If the data folder cannot be used,
+that error page goes in a private folder in the system's temporary folder.
+
+The app page has the Print mark, version, license notices, and a privacy note.
+Print talks to configured printers and services, and optional discovery asks your
+local network for printers when requested; it sends nothing to Dutchman. The app
+uses the system browser and runs only the local programs you configure.
+
+**Quit Dutchman Print** appears only for a service opened as an app. Confirming
+it closes the local service in an orderly way. Prints already running go on;
+opening, reopening, and quitting never send Start, Stop, or Cancel. Quit waits for
+you to finish an action already in progress: read its result, then quit again.
+After quitting, the page says how to open Print again. Closing the browser tab
+leaves the service running. `serve` has no app quit route.
+
+An installer or script can do the same with the icon program's quit option,
+`--quit`. It quits only the app that uses your own data folder, waits up to 30
+seconds for an action already going out, and ends with 3 if the app is still running then.
+After an update, opening Print replaces the older version that may still be running in the
+same way.
+
+Two people can use Print on one computer. Each app keeps a random id in `app.id` in its
+data folder, so opening or quitting yours leaves the other person's alone.
+
+| App message | What to do |
+|---|---|
+| `An action is still in progress. Wait for its result, then quit Dutchman Print again.` | Read the Start, Stop, Cancel, or other changing request's result, then use Quit again. |
+| `Use Quit Dutchman Print on this app's page and confirm it.` | Use the app page's Quit button and confirmation. |
+
 ## Commands
 
 Use `--help` on the executable or any subcommand to see its commands and options.
@@ -1382,7 +1458,10 @@ the pending Start from being sent.
 | `history-pending.json` | Pending audit metadata changes and migration | None without audit changes |
 | `notify.json` | With [notifications](#notifications): an ended print, bed-clear record, attention change, or program about to start | None without one of those; never written without `[notify]` |
 | `history.jsonl` | Finished-job or bed-clear record; bounded journal compaction | None until a record is available; failed history storage can be retried by polling |
-| `history.lock`, `serve.lock` | Open/create for exclusive access | No periodic content writes |
+| `app.id` | Once, the first time the app opens with this data folder | None |
+| `app.log` | The app's own messages, within a size limit | Only when there is something to say |
+| `open-error-*.html` | The app could not open | None |
+| `history.lock`, `serve.lock`, `open.lock` | Open/create for exclusive access | No periodic content writes |
 | `stop-*.json` | Best-effort receipt after successful Stop, shared by CLI and service | None without Stop |
 | `history-pending.damaged.json`, `simulation-*.history-pending.damaged.json` | Recovery copies an unreadable pending-history payload when possible | On loading damaged pending state, not a timer |
 | `simulation-*.json`, `simulation-*.printers.json` | CLI simulated or real-printer job snapshot, keyed by config path; commands save results and expiry | No background CLI timer; even a read command can reconcile history and save state |
@@ -1922,6 +2001,9 @@ starts it again after a failure. Give it the same options and environment you us
 ```sh
 dutchman-print --data-dir ~/print-data service-file --output dutchman-print.service
 ```
+
+From an AppImage, the file starts the AppImage itself. Keep it in the same place, or write the
+file again after moving it.
 
 | Flag | Meaning |
 |---|---|

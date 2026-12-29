@@ -70,6 +70,8 @@ impl System {
 /// What goes into the file. Every path is absolute; none of it is secret.
 pub struct Service {
     pub program: String,
+    /// Arguments that choose the command line program, only for an AppImage.
+    pub chooser: Vec<String>,
     pub config: String,
     pub data: String,
     pub listen: String,
@@ -86,6 +88,11 @@ pub fn run(flags: &Flags, config: &Path, data: &Path) -> Result<(), String> {
     let system = flags.system.unwrap_or_else(System::here);
     let program = std::env::current_exe()
         .map_err(|_| "Cannot find where dutchman-print is installed. Run it by its full path.")?;
+    let image = appimage(
+        &program,
+        std::env::var_os("APPIMAGE").map(PathBuf::from),
+        std::env::var_os("APPDIR").map(PathBuf::from),
+    );
     let home = home();
     let log_file = match &flags.log_file {
         Some(path) => {
@@ -96,7 +103,12 @@ pub fn run(flags: &Flags, config: &Path, data: &Path) -> Result<(), String> {
         None => None,
     };
     let service = Service {
-        program: absolute("program", &program)?,
+        program: absolute("program", image.as_deref().unwrap_or(&program))?,
+        chooser: if image.is_some() {
+            vec!["--run".into(), "dutchman-print".into()]
+        } else {
+            Vec::new()
+        },
         config: absolute("config", config)?,
         data: absolute("data folder", data)?,
         listen: flags.listen.to_string(),
@@ -149,6 +161,13 @@ pub fn run(flags: &Flags, config: &Path, data: &Path) -> Result<(), String> {
     // The file is already written, so a closed terminal here is not a failure.
     let _ = std::io::stderr().write_all(message.as_bytes());
     Ok(())
+}
+
+/// The AppImage file when this program runs from inside one. Its own path is in a temporary
+/// mount that is gone at the next start.
+fn appimage(program: &Path, image: Option<PathBuf>, mount: Option<PathBuf>) -> Option<PathBuf> {
+    let mount = mount.filter(|mount| mount.is_absolute())?;
+    image.filter(|image| image.is_absolute() && program.starts_with(mount))
 }
 
 fn home() -> Option<PathBuf> {
@@ -217,7 +236,8 @@ pub fn render(system: System, service: &Service) -> Result<String, String> {
 
 impl Service {
     fn arguments(&self) -> Vec<&str> {
-        let mut arguments = vec![
+        let mut arguments: Vec<&str> = self.chooser.iter().map(String::as_str).collect();
+        arguments.extend([
             "--config",
             &self.config,
             "--data-dir",
@@ -225,7 +245,7 @@ impl Service {
             "serve",
             "--listen",
             &self.listen,
-        ];
+        ]);
         if let Some(path) = &self.log_file {
             arguments.extend(["--log-file", path]);
         }
@@ -611,4 +631,27 @@ fn notes(system: System, listen: SocketAddr, config: &Path, data: &Path) -> Vec<
         }
     }
     notes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_program_inside_the_mount_belongs_to_the_appimage() {
+        let find = |program: &str, image: &str, mount: &str| {
+            let some = |text: &str| (!text.is_empty()).then(|| PathBuf::from(text));
+            appimage(Path::new(program), some(image), some(mount))
+        };
+        let root = if cfg!(windows) { "C:" } else { "" };
+        let path = |text: &str| format!("{root}{text}");
+        let (image, mount) = (path("/apps/Print.AppImage"), path("/tmp/.mount_a"));
+        let inside = path("/tmp/.mount_a/usr/bin/dutchman-print");
+        assert_eq!(find(&inside, &image, &mount), Some(PathBuf::from(&image)));
+        // Started by another AppImage, for example a terminal: this program is installed.
+        assert_eq!(find(&path("/usr/bin/dutchman-print"), &image, &mount), None);
+        assert_eq!(find(&inside, "", &mount), None);
+        assert_eq!(find(&inside, &image, ""), None);
+        assert_eq!(find(&inside, "Print.AppImage", &mount), None);
+    }
 }
