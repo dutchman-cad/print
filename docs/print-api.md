@@ -22,6 +22,8 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `GET /icon.png` | No body | 200, the compiled Print mark as `image/png`; same page policy |
 | `GET /notices` | No body | 200, the text of NOTICE as `text/plain`; third-party notices are beside the program |
 | `GET /app.js` | No body | 200, app quit controls; route exists only in app mode |
+| `GET /update.js` | No body | 200, app-only update notice script; 404 in `serve` |
+| `GET /app/update` | No body | 200, in-memory [app update status](#app-update-status); 404 in `serve` |
 | `POST /app/quit` | No body; `X-Dutchman-Print-App: quit` | 200, message described in [App quit](#app-quit); route exists only in app mode |
 | `GET /api/v1/history` | Optional `printer`, `outcome`, `since`, `limit`, and `format` (`json` or `csv`) query fields | 200, array of history records, newest first; `text/csv` with `format=csv` |
 | `GET /api/v1/history/summary` | Optional `printer` and `since` query fields | 200, per-printer and total job counts, rates, and print times |
@@ -101,6 +103,34 @@ On success the reply is:
 The existing orderly shutdown drains accepted requests before releasing printer
 connections. Quit itself never sends, cancels, stops, retries, expires, or forgets a job.
 The browser replaces the farm with the quit message and opening instructions.
+
+## App update status
+
+Only the app's service checks for releases. `GET /app/update` returns an in-memory JSON
+snapshot without doing network or disk work, even with unreadable saved jobs. It has the
+farm page's login, Host, and page-enabled guards. `GET /update.js` has the same guards and
+strict local asset policy. Neither route exists in `serve`; HEAD returns no body.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `enabled` | boolean | Whether the app's update check is switched on |
+| `last_checked` | integer or null | Unix seconds of the last attempt, including failed attempts; null before the first attempt |
+| `latest` | string or null | Validated newer stable version as X.Y.Z, or null when there is no news; a previously found version can remain after a failed check |
+| `failed` | boolean | The most recent attempt could not finish; false before the first attempt |
+
+The browser constructs the release link from the validated version and never displays
+release-supplied prose or links. Dismissing a version affects only that browser's optional
+localStorage. There is no automatic download or installation.
+
+Print talks only to the printers and services you set up; the app also asks GitHub once a day
+whether there is a new version, and that request says nothing about you or your printers
+(GitHub sees your internet address, like any website). Set `check_for_updates = false` in
+`[app]` and quit and reopen Print to switch this off; it defaults to true. Checks start about
+a minute after app opening, have a ten-second limit and 256 KiB answer limit, and never delay
+Stop, Cancel, pages, or quit. They use only the fixed latest-release endpoint, system TLS
+trust, and User-Agent `dutchman-print`, with no redirects or credentials. The app's private
+`app-update.json` caches attempts across restarts for 24 hours, including failures; damaged
+cache files are ignored. See [Open the app](print.md#open-the-app).
 
 ## Prepare a job
 
