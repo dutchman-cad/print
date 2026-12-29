@@ -1,5 +1,6 @@
 """Synthetic Linux package tests; no builds, installation, printers, or network."""
 
+import gzip
 import hashlib
 import importlib.util
 import io
@@ -102,7 +103,7 @@ class DebianTests(unittest.TestCase):
                     "usr/share/icons/hicolor/scalable/apps/dutchman-print.svg",
                     "usr/share/icons/hicolor/256x256/apps/dutchman-print.png"}
         expected.update(f"usr/share/doc/dutchman-print/{name}" for name in
-                        ("copyright", "LICENSE", "NOTICE", *packaging.NOTICES))
+                        ("copyright", "changelog.gz", "LICENSE", "NOTICE", *packaging.NOTICES))
         self.assertEqual({name for name, (info, _) in data.items() if info.isfile()}, expected)
         for name, (info, content) in {**control, **data}.items():
             self.assertEqual((info.uid, info.gid, info.uname, info.gname), (0, 0, "root", "root"))
@@ -116,7 +117,10 @@ class DebianTests(unittest.TestCase):
             source = self.binaries / name if name in packaging.NOTICES else self.root / name
             self.assertEqual(data[f"usr/share/doc/dutchman-print/{name}"][1], source.read_bytes())
         copyright_text = data["usr/share/doc/dutchman-print/copyright"][1]
-        self.assertIn((self.root / "LICENSE").read_bytes(), copyright_text)
+        self.assertIn(b"/usr/share/common-licenses/Apache-2.0", copyright_text)
+        log = gzip.decompress(data["usr/share/doc/dutchman-print/changelog.gz"][1]).decode()
+        self.assertTrue(log.startswith("dutchman-print (0.1.0~rc.1) stable; urgency=medium\n"))
+        self.assertIn("  Fri, 13 Feb 2009 23:31:30 +0000\n", log)
         self.assertIn((self.root / "NOTICE").read_bytes(), copyright_text)
         checksum = f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n".encode()
         self.assertEqual(archive.with_name(archive.name + ".sha256").read_bytes(), checksum)

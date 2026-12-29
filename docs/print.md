@@ -849,11 +849,45 @@ On first open, Print uses the existing config chosen by `--config`,
 config was selected and the default file is absent, it creates a private config
 there with one printer named **Try it out (simulated)**. This needs no printer,
 slicer, account, or download. An explicitly selected missing or damaged config is
-reported, never replaced. The page shows the config's full path and the setup
-command. To replace the demo with your own printer, run
-`dutchman-print --config config.toml init --force` with that full path in place of
-config.toml, answer the setup questions, then quit Print and open it again.
-This replaces the demo config; `init --add` cannot mix simulated and real printers.
+reported, never replaced.
+
+Choose **Add your own printer** on the app page. **Find printers on my network**
+asks for announcements only when clicked, using the `find` command's four-second
+search and size limits. Choose a result by name, kind, and address, or choose
+**Enter it myself**. Every kind of real printer supported by `init` is listed. The fields explain
+where to find the printer's key, password, serial, access code, and other settings.
+Secrets stay in password inputs and are never returned by the setup API.
+Bambu also needs an independently checked certificate SHA-256 fingerprint.
+**Read printer certificate** reads it without logging in; compare it through an
+independent trusted source before choosing **Use this certificate after checking it**.
+
+**Check the connection** reads status once through the selected backend, with a
+15-second limit. It does not authorize any machine action or confirm the bed is
+clear. Saving is possible without a successful check. The form sets up printers
+for files that are already sliced; existing slicers and other printers are kept.
+The full config path appears beside the form. Save uses `init --add`'s private,
+whole-file replacement and refuses if the file changed while the form was open
+or the file or folder cannot be changed safely.
+
+The current config format cannot mix simulated and real printers. To add the first
+real printer in place of the untouched first-open demo, leave **Remove the
+simulated printer** selected. This is off while there are unfinished jobs or queue
+entries, or saved state cannot be read. The demo's finished jobs and history are
+moved to a `simulated-jobs-*` folder in the data folder; nothing is deleted. A customized simulated config is preserved and
+requires a separate config for real printers. Existing real-printer configs accept
+another real printer without replacing any other printer or comments.
+
+After saving, the page says **Starting again with your printer...**, and reconnects
+automatically. Print drains accepted requests and starts the same service again
+with the saved config. Running prints go on; this step never starts, cancels,
+stops, pauses, or heats a printer. If an action is still going out, Print stays
+running and the saved printer is used after the next start. Read that action's
+result, then use **Restart Print** to retry only the service restart. If the new
+service cannot start or restore its jobs, Print restores the previous config text
+and starts with it; the page identifies the printer that was not added and why.
+Rollback refuses to overwrite a config changed by another program. The rollback
+checkpoint is held in memory until restart, not across a forced process exit.
+`serve` does not provide these setup routes.
 
 The app keeps jobs and its bounded private app.log in your own data folder:
 
@@ -885,9 +919,33 @@ page that identifies the file or folder to fix. If the data folder cannot be use
 that error page goes in a private folder in the system's temporary folder.
 
 The app page has the Print mark, version, license notices, and a privacy note.
-Print talks to configured printers and services, and optional discovery asks your
-local network for printers when requested; it sends nothing to Dutchman. The app
-uses the system browser and runs only the local programs you configure.
+Print talks only to the printers and services you set up; the app also asks GitHub once a day
+whether there is a new version, and that request says nothing about you or your printers
+(GitHub sees your internet address, like any website). Local printer discovery runs only
+when you ask. The app uses the system browser and runs only the local programs you configure.
+
+The service checks GitHub's latest release about a minute after opening the app, at most
+once every 24 hours, including failed checks and reopening. `serve` and other commands never
+check. A quiet line announces a newer stable version with **See what's new and download**;
+Print never downloads or installs an update itself. **Not now** hides that version in this
+browser, using localStorage when available. About shows the last check time and quietly says
+if it could not check. A check cannot hold up Stop, Cancel, the page, or quitting.
+
+To switch off update checks, add this table to your config, then quit and reopen Print
+(leave your existing backend and printer tables in place):
+
+```text
+[app]
+check_for_updates = false
+```
+
+Leaving out `[app]` or `check_for_updates` means checks are on. Unknown fields and nonboolean
+values are refused. `app-update.json` privately keeps the last attempt time, the checked
+version if any, and whether the check failed; a damaged file is ignored. Each request has a
+ten-second time limit and a 256 KiB response limit, uses the system's trusted certificates,
+and follows no redirects. The fixed request contains only the public release path and
+Host, User-Agent `dutchman-print`, and Accept `application/json` headers. It includes no
+installed version, id, printer details, cookies, or credentials.
 
 **Quit Dutchman Print** appears only for a service opened as an app. Confirming
 it closes the local service in an orderly way. Prints already running go on;
@@ -1460,6 +1518,8 @@ the pending Start from being sent.
 | `notify.json` | With [notifications](#notifications): an ended print, bed-clear record, attention change, or program about to start | None without one of those; never written without `[notify]` |
 | `history.jsonl` | Finished-job or bed-clear record; bounded journal compaction | None until a record is available; failed history storage can be retried by polling |
 | `app.id` | Once, the first time the app opens with this data folder | None |
+| `app-update.json` | App-only update attempt, at most once every 24 hours; saved before the request and after its result | No writes between checks; none when checks are off |
+| `simulated-jobs-*/*` | The app starts with real printers while the saved jobs are the demo's: they are moved here, once | None |
 | `app.log` | The app's own messages, within a size limit | Only when there is something to say |
 | `open-error-*.html` | The app could not open | None |
 | `history.lock`, `serve.lock`, `open.lock` | Open/create for exclusive access | No periodic content writes |
@@ -1469,7 +1529,7 @@ the pending Start from being sent.
 | `simulation-*.safety.json`, `simulation-*.printers.safety.json` | CLI safety checkpoints | During CLI commands, no background timer |
 | `simulation-*.history-pending.json`, `simulation-*.printers.history-pending.json` | CLI pending audit changes and migration | During CLI history reconciliation and actions |
 | `simulation-*.lock`, `simulation-*.printers.lock` | CLI opens/creates the matching exclusive state lock | No periodic content writes |
-| `jobs.new`, `saved.new`, `queue.new`, `safety.new`, `confirmations.new`, `history.new`, `history-pending.new`, `history-pending.damaged.new`, `notify.new`, `stop-*.new`, `simulation-*.new` | Atomic replacement scratch files; replace the final extension with `.new`, then rename over the destination | Same trigger as that state save; no independent timer |
+| `jobs.new`, `saved.new`, `queue.new`, `safety.new`, `confirmations.new`, `history.new`, `history-pending.new`, `history-pending.damaged.new`, `notify.new`, `app-update.new`, `stop-*.new`, `simulation-*.new` | Atomic replacement scratch files; replace the final extension with `.new`, then rename over the destination | Same trigger as that state save; no independent timer |
 | `*/input.3mf`, `*/input.stl`, `*/input.gcode`, or `*/input.bgcode`, `*/sliced.gcode`, `*/sliced.3mf`, `*/preview.png` | Upload, queue preparation copies, slicing and preview extraction in generated job folders | None without preparation; expiry removes old job folders |
 | `*/service-job` | An empty marker in each job folder that `serve` makes, so that a new start removes only its own unfinished folders, never the command line's | Once when the folder is made; removed with the folder |
 | `*/check/check.zip`, `*/check/*` | Temporary upload validation archive and bounded extracted archive entries; removed after validation | None without preparation |

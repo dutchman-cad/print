@@ -194,6 +194,12 @@ class WindowsInstallerTests(unittest.TestCase):
         self.assertIn('if ContainsPath(Paths, Entry) then exit', script)
         self.assertNotIn('taskkill', script.lower())
 
+    def test_dark_mode_shows_the_same_artwork(self):
+        script = (ROOT / "packaging/windows/dutchman-print.iss").read_text()
+        lines = dict(line.split("=", 1) for line in script.splitlines() if line.startswith("Wizard"))
+        for name in ("WizardImageFile", "WizardSmallImageFile"):
+            self.assertEqual(lines[f"{name}DynamicDark"], lines[name])
+
     def test_all_artwork_sizes_are_valid_24_bit_bitmaps(self):
         for kind in ("wizard", "small"):
             for scale in installer.ART_SCALES:
@@ -205,6 +211,13 @@ class WindowsInstallerTests(unittest.TestCase):
                     expected = (164, 314) if kind == "wizard" else (55, 55)
                     self.assertEqual((width, height), tuple(round(n * scale / 100) for n in expected))
                     self.assertEqual(struct.unpack_from("<H", image, 28)[0], 24)
+
+    def test_only_known_preprocessor_lines_start_with_a_hash(self):
+        # Inno Setup reads every such line as a directive, even inside a Pascal expression.
+        script = (ROOT / "packaging/windows/dutchman-print.iss").read_text()
+        for line in script.splitlines():
+            if line.lstrip().startswith("#"):
+                self.assertRegex(line, r"^ *#(ifndef|error|endif|define)\b")
 
 
 if __name__ == "__main__":

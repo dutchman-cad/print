@@ -180,7 +180,7 @@ class AppImageTests(unittest.TestCase):
             subprocess.run(["desktop-file-validate", str(desktop)], check=True, capture_output=True)
         component = ET.parse(ROOT / "packaging/linux/io.github.dutchman_cad.dutchman_print.metainfo.xml").getroot()
         self.assertEqual(component.findtext("project_license"), "Apache-2.0")
-        self.assertEqual(component.findtext("metadata_license"), "Apache-2.0")
+        self.assertEqual(component.findtext("metadata_license"), "CC0-1.0")
         self.assertEqual(component.findtext("launchable"), desktop.name)
         self.assertEqual(component.findtext("url[@type='homepage']"), "https://github.com/dutchman-cad/print")
         self.assertTrue(component.findtext("summary"))

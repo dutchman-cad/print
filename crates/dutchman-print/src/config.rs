@@ -11,7 +11,7 @@ pub(crate) const MAX_CONFIG_BYTES: u64 = 1 << 20;
 pub const MAX_PRINTERS: usize = 64;
 
 #[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct Config {
     pub backend: Backend,
     pub slicer: Option<crate::slicer::Config>,
@@ -26,16 +26,39 @@ pub struct Config {
     pub server: Server,
 }
 
+// Keep Config's public construction compatible; app-only settings live with the service
+// settings in memory, but are accepted only in the top-level [app] table on disk.
+impl<'de> Deserialize<'de> for Config {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut table = toml::Table::deserialize(deserializer)?;
+        let app = table
+            .remove("app")
+            .map(toml::Value::try_into)
+            .transpose()
+            .map_err(serde::de::Error::custom)?
+            .unwrap_or_default();
+        let mut config =
+            Self::deserialize(toml::Value::Table(table)).map_err(serde::de::Error::custom)?;
+        config.server.app = app;
+        Ok(config)
+    }
+}
+
 /// Settings for `serve`.
 #[derive(Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Server {
     /// Show the read-only farm page in a browser.
     pub farm_page: bool,
+    #[serde(skip)]
+    pub(crate) app: crate::app::update::Settings,
 }
 impl Default for Server {
     fn default() -> Self {
-        Self { farm_page: true }
+        Self {
+            farm_page: true,
+            app: Default::default(),
+        }
     }
 }
 
@@ -281,6 +304,13 @@ fn diagnose_printers(text: &str) -> Result<(), String> {
     let Ok(value) = text.parse::<toml::Table>() else {
         return Ok(());
     };
+    if value.get("app").is_some_and(|app| {
+        app.clone()
+            .try_into::<crate::app::update::Settings>()
+            .is_err()
+    }) {
+        return Err("The [app] table takes only check_for_updates, which is true or false. See docs/print.md.".into());
+    }
     if let Some(server) = value.get("server") {
         if server.clone().try_into::<Server>().is_err() {
             return Err("The [server] table takes only farm_page, which is true or false. See docs/print.md.".into());
