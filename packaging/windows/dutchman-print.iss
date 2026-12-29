@@ -160,12 +160,14 @@ var
   Pid, Size, Access: LongWord;
   Handle: THandle;
   Image: String;
-  Found, Allowed: Boolean;
+  Found, Allowed, Asked: Boolean;
+  Code: Integer;
   Deadline: Int64;
 begin
   Result := '';
   Found := False;
   Allowed := HasClosePrint;
+  Asked := False;
   Deadline := GetTickCount64 + 30000;
   try
     Locator := CreateOleObject('WbemScripting.SWbemLocator');
@@ -235,8 +237,26 @@ begin
                   // Time spent reading the confirmation is not processing time.
                   Deadline := GetTickCount64 + 30000;
                 end;
-                if not TerminateProcess(Handle, 0) or
-                   (WaitForSingleObject(Handle, 10000) <> WaitSignaled) then
+                // Ask the app to quit first, as its own Quit button does. It waits for a
+                // Start or Stop that is still going out. An older version without this
+                // option ends with 2 and is closed below.
+                if not Asked then
+                begin
+                  Asked := True;
+                  if Exec(ExpandConstant('{app}\dutchman-print-app.exe'), '--quit', '',
+                    SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 3) then
+                  begin
+                    Result := 'Dutchman Print is still sending something to a printer. ' +
+                      'Read its result on the Print page, then try again.';
+                    exit;
+                  end;
+                  Deadline := GetTickCount64 + 60000;
+                end;
+                // What is left did not quit by itself: a service from the command line, or
+                // an app with another data folder.
+                if (WaitForSingleObject(Handle, 10000) <> WaitSignaled) and
+                   (not TerminateProcess(Handle, 0) or
+                    (WaitForSingleObject(Handle, 10000) <> WaitSignaled)) then
                 begin
                   Result := 'Print could not be closed. Close Dutchman Print and try again.';
                   exit;
