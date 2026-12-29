@@ -113,11 +113,13 @@ class ReleaseTests(unittest.TestCase):
                 path.parent.mkdir(parents=True)
                 path.write_bytes(b"synthetic binary\n")
                 path.chmod(0o755)
+                app = path.with_name(path.name.replace("print", "print-app"))
+                app.write_bytes(b"synthetic binary\n")
                 (path.parent / packaging.NOTICES).write_text(f"Synthetic texts for {target}\n")
                 (path.parent / packaging.RUST_NOTICES).write_text("Synthetic library texts\n")
                 archive = packaging.package(target, "0.1.0", self.root)
                 prefix = f"dutchman-print-0.1.0-{target}/"
-                expected = {prefix + p for p in (binary, "README.md", "LICENSE", "NOTICE", "CHANGELOG.md",
+                expected = {prefix + p for p in (binary, app.name, "README.md", "LICENSE", "NOTICE", "CHANGELOG.md",
                                                  "THIRD-PARTY-NOTICES.txt", "RUST-LIBRARY-NOTICES.html")}
                 if archive.suffix == ".zip":
                     with zipfile.ZipFile(archive) as contents:
@@ -141,16 +143,17 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(name, f"dutchman-print-0.1.0-rc.1-{target}")
             path = self.root / "target" / target / "release" / binary
             path.parent.mkdir(parents=True)
-            path.write_bytes(b"synthetic binary\n")
+            for program in packaging.programs(target):
+                path.with_name(program).write_bytes(b"synthetic binary\n")
             for notices in (packaging.NOTICES, packaging.RUST_NOTICES):
                 (path.parent / notices).write_text("Synthetic texts\n")
             archive = packaging.package(target, "0.1.0-rc.1", self.root)
             self.assertEqual(archive.name, filename)
             self.assertTrue(all(member.startswith(f"{name}/") for member in packaging.contents(archive)))
             self.assertTrue(archive.with_name(filename + ".sha256").read_text().endswith(f"  {filename}\n"))
-        packaging.verify("0.1.0-rc.1", self.root)
-        with self.assertRaisesRegex(ValueError, "is missing"):
-            packaging.verify("0.1.0", self.root)
+        # test_release_workflow.py checks the installers beside the archives.
+        with self.assertRaisesRegex(ValueError, "is missing .*rc.1.*AppImage"):
+            packaging.verify("0.1.0-rc.1", self.root)
 
     def test_package_refuses_a_binary_without_its_license_texts(self):
         for item in ("README.md", "LICENSE", "NOTICE", "release-notes.md"):
@@ -158,6 +161,9 @@ class ReleaseTests(unittest.TestCase):
         path = self.root / "target" / packaging.TARGETS[0] / "release/dutchman-print"
         path.parent.mkdir(parents=True)
         path.write_bytes(b"synthetic binary\n")
+        with self.assertRaisesRegex(ValueError, "Missing or empty package input: .*dutchman-print-app"):
+            packaging.package(packaging.TARGETS[0], "0.1.0", self.root)
+        path.with_name("dutchman-print-app").write_bytes(b"synthetic binary\n")
         with self.assertRaisesRegex(ValueError, "Missing or empty package input: .*THIRD-PARTY-NOTICES.txt"):
             packaging.package(packaging.TARGETS[0], "0.1.0", self.root)
         (path.parent / packaging.NOTICES).write_text("Synthetic texts\n")
@@ -166,11 +172,14 @@ class ReleaseTests(unittest.TestCase):
 
     def test_package_refuses_a_windows_program_that_needs_the_visual_c_runtime(self):
         windows, linux = "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"
-        for target, binary, refused in ((windows, "dutchman-print.exe", True), (linux, "dutchman-print", False)):
+        for target, binary, refused in ((windows, "dutchman-print.exe", True), (windows, "dutchman-print-app.exe", True),
+                                        (linux, "dutchman-print", False)):
             with tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 built = root / "target" / target / "release"
                 built.mkdir(parents=True)
+                for program in packaging.programs(target):
+                    (built / program).write_bytes(b"MZ")
                 (built / binary).write_bytes(b"MZ\0VCRUNTIME140.dll\0")
                 for path in (built / packaging.NOTICES, built / packaging.RUST_NOTICES, root / "README.md",
                              root / "LICENSE", root / "NOTICE", root / "release-notes.md"):

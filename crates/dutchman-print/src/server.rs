@@ -68,6 +68,8 @@ pub struct ServerConfig {
     pub slicer_upload: crate::slicer_upload::Keys,
     /// Serve the read-only farm page at `/` and `/farm`.
     pub farm_page: bool,
+    /// Local desktop session; absent for `serve`.
+    pub app: Option<Arc<crate::app::Session>>,
 }
 impl Default for ServerConfig {
     fn default() -> Self {
@@ -83,6 +85,7 @@ impl Default for ServerConfig {
             notify: None,
             slicer_upload: Default::default(),
             farm_page: true,
+            app: None,
         }
     }
 }
@@ -101,26 +104,26 @@ impl Saved {
         self.files.as_deref().unwrap_or(id)
     }
 }
-struct App {
+pub(crate) struct App {
     backend: Arc<crate::safety::Safety>,
     // Stop uses this while the saved files cannot be read: it never reads or writes them.
     stateless: Arc<crate::safety::Safety>,
     /// Jobs whose direct start is under way. The queue does not take them.
     starting: std::sync::Mutex<Vec<String>>,
-    raw: Arc<dyn Backend>,
+    pub(crate) raw: Arc<dyn Backend>,
     initialized: Mutex<bool>,
     actions: Mutex<()>,
     expiring: Mutex<()>,
     expiry_dirty: std::sync::atomic::AtomicBool,
     save_health: Arc<crate::save_health::SaveHealth>,
-    config: ServerConfig,
+    pub(crate) config: ServerConfig,
     confirmations: Confirmations,
     saved: Mutex<HashMap<String, Saved>>,
     queue: Mutex<Vec<queue::Entry>>,
     uploads: Semaphore,
     runs: Semaphore,
 }
-type Shared = Arc<App>;
+pub(crate) type Shared = Arc<App>;
 type Problem = (StatusCode, ProblemMessage);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -289,10 +292,12 @@ pub fn router_with_shutdown(
     }
     let router = Router::new()
         .route("/healthz", get(health))
-        .route("/", get(crate::farm_page::page))
-        .route("/farm", get(crate::farm_page::page))
+        .route("/", get(farm_page))
+        .route("/farm", get(farm_page))
         .route("/farm.js", get(crate::farm_page::script))
         .route("/farm.css", get(crate::farm_page::style))
+        .route("/icon.png", get(crate::farm_page::icon))
+        .route("/notices", get(crate::farm_page::notices))
         .route(
             "/api/v1/queue",
             get(queue::list_request)
@@ -331,7 +336,42 @@ pub fn router_with_shutdown(
         .route("/api/v1/printers/{id}/resume", post(resume))
         .route("/api/v1/printers/{id}/clear", post(clear))
         .route("/slicer/api/version", get(slicer_routes::version))
-        .route("/slicer/api/files/local", post(slicer_routes::upload))
+        .route("/slicer/api/files/local", post(slicer_routes::upload));
+    let router = if app.config.app.is_some() {
+        router
+            .route("/app.js", get(crate::farm_page::app_script))
+            .route("/update.js", get(crate::farm_page::update_script))
+            .route("/app/update", get(update_status))
+            .route(
+                "/app/quit",
+                post(quit_app).layer(DefaultBodyLimit::max(4096)),
+            )
+            .route("/printer.js", get(crate::farm_page::printer_script))
+            .route("/app/printers", get(crate::app::printer_form::info))
+            .route(
+                "/app/printers/find",
+                post(crate::app::printer_form::find).layer(DefaultBodyLimit::max(4096)),
+            )
+            .route(
+                "/app/printers/check",
+                post(crate::app::printer_form::check).layer(DefaultBodyLimit::max(4096)),
+            )
+            .route(
+                "/app/printers/certificate",
+                post(crate::app::printer_form::certificate).layer(DefaultBodyLimit::max(4096)),
+            )
+            .route(
+                "/app/printers/save",
+                post(crate::app::printer_form::save).layer(DefaultBodyLimit::max(4096)),
+            )
+            .route(
+                "/app/printers/restart",
+                post(crate::app::printer_form::restart).layer(DefaultBodyLimit::max(4096)),
+            )
+    } else {
+        router
+    };
+    let router = router
         .layer(DefaultBodyLimit::max(limit))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .layer(middleware::from_fn(hardening::security_headers))
@@ -341,7 +381,80 @@ pub fn router_with_shutdown(
 }
 
 async fn guard(State(app): State<Shared>, request: Request, next: Next) -> Response {
+    // Counting never holds a lock, so Quit cannot delay a Stop or Cancel.
+    let _active = if matches!(*request.method(), Method::POST | Method::DELETE)
+        && !matches!(request.uri().path(), "/app/quit" | "/app/printers/restart")
+    {
+        app.config.app.as_ref().map(crate::app::Session::enter)
+    } else {
+        None
+    };
     normalize_error(guard_in(&app, request, next).await).await
+}
+
+async fn farm_page(State(app): State<Shared>) -> Response {
+    crate::farm_page::page_for(app.config.app.as_deref()).await
+}
+
+async fn update_status(State(app): State<Shared>) -> Response {
+    match &app.config.app {
+        Some(session) => Json(session.updates.status()).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn quit_app(State(app): State<Shared>, headers: HeaderMap) -> Response {
+    let Some(session) = &app.config.app else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    // A custom header cannot be supplied by a cross-site form. Origin and authentication
+    // have already passed the same guard used by printer actions.
+    if headers
+        .get("x-dutchman-print-app")
+        .and_then(|value| value.to_str().ok())
+        != Some("quit")
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            "Use Quit Dutchman Print on this app's page and confirm it.",
+        )
+            .into_response();
+    }
+    if session.busy() {
+        return (
+            StatusCode::CONFLICT,
+            "An action is still in progress. Wait for its result, then quit Dutchman Print again.",
+        )
+            .into_response();
+    }
+    let _ = session.quit.send(true);
+    Json(serde_json::json!({"message": "Dutchman Print has quit. Prints already running go on. Open Dutchman Print again to return."})).into_response()
+}
+
+/// Only consulted for an all-simulated setup. No physical printer is read.
+pub(crate) async fn demo_removable(app: &Shared) -> bool {
+    if initialize(app).await.is_err() {
+        return false;
+    }
+    if !app.queue.lock().await.is_empty() {
+        return false;
+    }
+    let saved = app.saved.lock().await;
+    let ids: Vec<_> = saved.keys().map(String::as_str).collect();
+    for id in ids {
+        match app.raw.job(id).await {
+            Ok(job)
+                if matches!(
+                    job.state,
+                    crate::backend::JobState::Done
+                        | crate::backend::JobState::Ended
+                        | crate::backend::JobState::Cancelled
+                        | crate::backend::JobState::Failed
+                ) => {}
+            _ => return false,
+        }
+    }
+    true
 }
 
 async fn normalize_error(mut response: Response) -> Response {
@@ -452,6 +565,24 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
             "Uploads from slicers are turned off. To turn them on, add [slicer_upload] to Print's config; see Upload from a slicer in docs/print.md.",
         )
             .into_response();
+    }
+    if matches!(*request.method(), Method::POST | Method::DELETE)
+        && !request.uri().path().starts_with("/app/")
+        && !stop_needs(&request)
+        && app
+            .config
+            .app
+            .as_ref()
+            .and_then(|session| session.printer_form.as_ref())
+            .is_some_and(|form| form.removing_demo())
+    {
+        return (StatusCode::CONFLICT, "The simulated printer is being removed. Wait for Print to start again before preparing or starting another job.").into_response();
+    }
+    // Quit reads no saved state and never expires or forgets a printer file.
+    if (request.uri().path() == "/app/quit" || request.uri().path().starts_with("/app/printers"))
+        && app.config.app.is_some()
+    {
+        return next.run(request).await;
     }
     // The page needs none of the saved files, so it opens even when they cannot be read.
     if crate::farm_page::owns(request.uri().path()) {
@@ -730,10 +861,13 @@ fn with_save_health(app: &App, mut report: serde_json::Value) -> serde_json::Val
     report
 }
 async fn health(State(app): State<Shared>) -> Json<serde_json::Value> {
-    Json(with_save_health(
-        &app,
-        serde_json::json!({"service": "dutchman-print", "api": 1}),
-    ))
+    // Openers on this computer recognize their own service, and one an update left behind.
+    let report = match &app.config.app {
+        Some(session) => serde_json::json!({"service": "dutchman-print", "api": 1,
+            "app": session.id, "version": env!("CARGO_PKG_VERSION")}),
+        None => serde_json::json!({"service": "dutchman-print", "api": 1}),
+    };
+    Json(with_save_health(&app, report))
 }
 fn printer_reports(
     app: &App,
@@ -1492,7 +1626,7 @@ async fn history_summary(
 }
 
 #[path = "job_folders.rs"]
-mod job_folders;
+pub(crate) mod job_folders;
 #[path = "queue.rs"]
 mod queue;
 #[path = "slicer_routes.rs"]

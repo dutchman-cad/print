@@ -44,7 +44,7 @@ struct Args {
     /// Private printer configuration.
     #[arg(long, env = "DUTCHMAN_PRINT_CONFIG", global = true)]
     config: Option<PathBuf>,
-    /// Private job storage (default: dutchman-print in the temporary folder).
+    /// Private job storage (Open uses your data folder; otherwise the temporary folder).
     #[arg(long, env = "DUTCHMAN_PRINT_DATA", global = true)]
     data_dir: Option<PathBuf>,
     #[command(subcommand)]
@@ -52,6 +52,8 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Open Dutchman Print in your browser, starting a local service if needed.
+    Open,
     /// Run read-only status checks and optional local preparation.
     Check {
         printer: String,
@@ -396,6 +398,16 @@ fn json_requested(raw: &[std::ffi::OsString]) -> bool {
     false
 }
 async fn run(args: Args) -> Result<(), CliError> {
+    if matches!(args.command, Command::Open) {
+        return dutchman_print::app::open(dutchman_print::app::Options {
+            config: args.config,
+            data: args.data_dir,
+            first_port: dutchman_print::app::FIRST_PORT,
+            show: true,
+        })
+        .await
+        .map_err(Into::into);
+    }
     if let Command::Init(flags) = args.command {
         return dutchman_print::init::run(*flags, args.config).map_err(Into::into);
     }
@@ -986,7 +998,8 @@ async fn command(
                 dutchman_print::log_action("resume", &job);
                 output(&job).map_err(dutchman_print::backend::Error::Failed)?;
             }
-            Command::Init(_)
+            Command::Open
+            | Command::Init(_)
             | Command::Find(_)
             | Command::ConfigCheck { .. }
             | Command::Queue(_)

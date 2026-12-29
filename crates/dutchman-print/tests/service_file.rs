@@ -12,6 +12,7 @@ const PASSWORD: &str = "service-file-test-secret-41c9";
 fn service(program: &str, config: &str, data: &str) -> Service {
     Service {
         program: program.into(),
+        chooser: Vec::new(),
         config: config.into(),
         data: data.into(),
         listen: "127.0.0.1:8730".into(),
@@ -19,6 +20,16 @@ fn service(program: &str, config: &str, data: &str) -> Service {
         log_file: None,
         user: "WORKSHOP\\maker".into(),
     }
+}
+
+#[test]
+fn an_appimage_is_started_by_its_own_file() {
+    let mut service = service("/home/maker/Print.AppImage", "/c.toml", "/data");
+    service.chooser = vec!["--run".into(), "dutchman-print".into()];
+    let mut expected = arguments(&service);
+    expected.splice(1..1, service.chooser.clone());
+    let unit = render(System::Systemd, &service).unwrap();
+    assert_eq!(read_unit(&unit), expected);
 }
 
 fn arguments(service: &Service) -> Vec<String> {
@@ -236,6 +247,7 @@ fn difficult_paths_read_back_unchanged() {
             assert!(err.contains("The program path"), "{err}");
             let plain = Service {
                 program: "/opt/p".into(),
+                chooser: Vec::new(),
                 config: service.config.clone(),
                 data: service.data.clone(),
                 listen: service.listen.clone(),
