@@ -1,0 +1,24 @@
+#!/bin/sh
+# Keep the app in the foreground so the AppImage runtime retains its mount.
+# The app must supervise its service or launch it through $APPIMAGE, never
+# detach a service that uses a path inside this temporary mount.
+set -eu
+
+appdir=$(dirname "$(readlink -f "$0")")
+program=dutchman-print-app
+# The runtime preserves the invoked link name in ARGV0.
+case "$(basename "${ARGV0:-$0}")" in
+    dutchman-print) program=dutchman-print ;;
+esac
+if [ "${1:-}" = --run ]; then
+    if [ "$#" -lt 2 ]; then
+        echo 'Choose a program: --run dutchman-print|dutchman-print-app [arguments].' >&2
+        exit 2
+    fi
+    program=$2
+    shift 2
+fi
+case "$program" in
+    dutchman-print|dutchman-print-app) exec "$appdir/usr/bin/$program" "$@" ;;
+    *) echo 'Unknown program. Use dutchman-print or dutchman-print-app.' >&2; exit 2 ;;
+esac
