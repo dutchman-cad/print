@@ -3585,8 +3585,8 @@ run on a branch only keeps build artifacts; a run on an existing version tag als
 a draft. The workflow never creates a tag, publishes a release, or marks one as latest.
 An existing draft or published release for that tag is refused, rather than replaced.
 A tag also needs a completely green CI run on `main` for its commit. If one target fails, rerun
-the failed jobs; no draft is created until every archive has its checksum, its files, and an
-executable program.
+the failed jobs; no draft is created until every archive and installer is there with its checksum,
+and every archive has its files and executable programs.
 
 A release candidate uses `X.Y.Z-rc.N`, with `N` counting from 1; other pre-release forms are not
 supported yet. Its draft is marked as a pre-release, which a final `X.Y.Z` draft never is.
@@ -3598,10 +3598,19 @@ supported yet. Its draft is marked as a pre-release, which a final `X.Y.Z` draft
 The version is changed for each candidate so that the program's `--version`, the archive names,
 the folder inside each archive, and the notes all name the candidate that was tested.
 
-Archives contain `dutchman-print`, `README.md`, `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt`,
+Archives contain `dutchman-print`, `dutchman-print-app` (the program behind the icon), `README.md`, `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt`,
 `RUST-LIBRARY-NOTICES.html`, and the version's changelog section as `CHANGELOG.md`, with an adjacent SHA-256 checksum. Linux x86_64 and
 ARM64, macOS ARM64 and x86_64, and Windows x86_64 are built with `--locked`, using the
 same runners and targets as Dutchman. The same changelog section supplies the draft notes.
+
+The same run builds the installers from the same programs, each with a checksum of its own:
+
+| File | Built by |
+|---|---|
+| `dutchman-print-X.Y.Z-x86_64-pc-windows-msvc-setup.exe` | `scripts/windows-installer.py` |
+| `dutchman-print-X.Y.Z-macos-universal.dmg` | `scripts/macos-dmg.sh` |
+| `dutchman-print-X.Y.Z-x86_64.AppImage`, `-aarch64.AppImage`, and their `.zsync` update files | `scripts/package-appimage.sh` |
+| `dutchman-print_X.Y.Z_amd64.deb`, `_arm64.deb` | `scripts/package-deb.py` |
 
 `THIRD-PARTY-NOTICES.txt` lists the Rust crates in that target's program, with each one's version,
 license, repository, and license and notice texts. `scripts/license-notices.py <target>` writes it
@@ -3621,8 +3630,8 @@ on GitHub. Publishing is never a workflow step.
 
 ### Package managers
 
-`scripts/package-managers.py` writes the Homebrew formula, winget manifests, Scoop manifest, and
-Arch package for a final release. It only writes files: a person publishes them, after the
+`scripts/package-managers.py` writes the Homebrew formula and cask, winget manifests, Scoop manifest,
+and Arch package for a final release. It only writes files: a person publishes them, after the
 release itself is published. Do not add an install command to the guide before its package exists.
 
 1. Check out the release tag, download the checksums, and write the packages into a new folder:
@@ -3641,13 +3650,13 @@ release itself is published. Do not add an install command to the guide before i
 | Package manager | Try it | Publish it |
 |---|---|---|
 | Homebrew | In a local tap: `brew audit --strict --formula`, `brew install`, `brew test`, then `brew services start dutchman-print` and `stop` | Commit `homebrew/Formula/dutchman-print.rb` to `Formula/` in `dutchman-cad/homebrew-tap` |
+| Homebrew app | In a local tap: `brew audit --strict --cask`, `brew install --cask`, open the app, then `brew uninstall --cask` | Commit `homebrew/Casks/dutchman-print-app.rb` to `Casks/` in `dutchman-cad/homebrew-tap` |
 | winget | `winget validate --manifest FOLDER`, then `winget install --manifest FOLDER` | Open a pull request in `microsoft/winget-pkgs` with the `winget/manifests` folders |
 | Scoop | `scoop install PATH\dutchman-print.json` | Commit `scoop/bucket/dutchman-print.json` to `bucket/` in `dutchman-cad/scoop-bucket` |
 | Arch | In `arch/`: `makepkg --printsrcinfo` matches `.SRCINFO`, then `makepkg -si` | Push `PKGBUILD`, `.SRCINFO`, and `dutchman-print-bin.install` to the AUR repository `dutchman-print-bin` |
 
 No package starts Print by itself. Homebrew can run it with `brew services start dutchman-print`,
-without `sudo`. The others point to `dutchman-print service-file`, so publish them only for a
-release that has that command.
+without `sudo`. The Homebrew app, winget, and Scoop install an icon that opens Print.
 
 ### Release checks
 

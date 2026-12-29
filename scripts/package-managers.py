@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Write the Homebrew, winget, Scoop, and Arch packages for a published release.
+"""Write the Homebrew formula and cask, winget, Scoop, and Arch packages for a published release.
 
 Only files are written: nothing is downloaded or published. The packages install the release
-archives named by scripts/package-release.py. See "Package managers" in docs/print.md.
+archives and installers named by scripts/package-release.py. See "Package managers" in docs/print.md.
 """
 
 import argparse
@@ -20,14 +20,17 @@ REPOSITORY = "https://github.com/dutchman-cad/print"
 DESCRIPTION = "Local 3D printer companion for SolidCraft and the command line"
 WINGET_ID = "DutchmanCAD.DutchmanPrint"
 WINGET_SCHEMA = "1.6.0"
+# The uninstall entry of packaging/windows/dutchman-print.iss.
+WINDOWS_PRODUCT = "{1D680DAF-839B-4942-A8AC-7A7A13FEA594}_is1"
 WINDOWS = "x86_64-pc-windows-msvc"
 # License texts that Homebrew and Arch install beside the program.
 LICENSES = ("LICENSE", "NOTICE", packaging.NOTICES, packaging.RUST_NOTICES)
 
 
 def stable_archives(version: str) -> dict[str, str]:
-    """The archive of each target; a release candidate has no packages."""
+    """The archive of each target and each installer; a release candidate has no packages."""
     archives = {target: packaging.names(target, version)[2] for target in packaging.TARGETS}
+    archives |= {name: name for name in packaging.installers(version)}
     if "-" in version:
         raise ValueError(f"{version} is a release candidate. Package managers only get a final "
                          "X.Y.Z release: run this again after publishing one.")
@@ -35,7 +38,7 @@ def stable_archives(version: str) -> dict[str, str]:
 
 
 def read_checksums(source: Path, version: str) -> dict[str, str]:
-    """The SHA-256 of each target's archive, from one file or a folder of .sha256 files."""
+    """The SHA-256 of each target's archive and each installer, from one file or a folder of .sha256 files."""
     archives = stable_archives(version)
     files = sorted(source.glob("*.sha256")) if source.is_dir() else [source]
     found: dict[str, str] = {}
@@ -56,7 +59,13 @@ def read_checksums(source: Path, version: str) -> dict[str, str]:
 
 
 def download(target: str, version: str) -> str:
-    return f"{REPOSITORY}/releases/download/v{version}/{packaging.names(target, version)[2]}"
+    """The address of a target's archive, or of an installer by its file name."""
+    name = packaging.names(target, version)[2] if target in packaging.TARGETS else target
+    return f"{REPOSITORY}/releases/download/v{version}/{name}"
+
+
+def installer(kind: str, version: str) -> str:
+    return next(name for name, found in packaging.installers(version).items() if found == kind)
 
 
 def background_notes(version: str, command: str) -> list[str]:
@@ -132,12 +141,38 @@ end
 '''}
 
 
+def cask(version: str, sums: dict[str, str]) -> dict[str, str]:
+    image = installer("disk image", version)
+    # The name differs from the formula's: a cask and a formula cannot share one.
+    return {"homebrew/Casks/dutchman-print-app.rb": f'''\
+cask "dutchman-print-app" do
+  version "{version}"
+  sha256 "{sums[image]}"
+
+  url "{download(image, version)}"
+  name "Dutchman Print"
+  desc "{DESCRIPTION}"
+  homepage "{REPOSITORY}"
+
+  app "Dutchman Print.app"
+
+  uninstall_preflight do
+    system_command "#{{appdir}}/Dutchman Print.app/Contents/MacOS/DutchmanPrint",
+                   args: ["--quit"], must_succeed: false
+  end
+
+  caveats <<~EOS
+    The first time, macOS asks before it opens Dutchman Print. The guide shows the steps:
+      {REPOSITORY}/blob/v{version}/docs/print.md
+  EOS
+end
+'''}
+
+
 def winget(version: str, sums: dict[str, str]) -> dict[str, str]:
-    folder, binary, _ = packaging.names(WINDOWS, version)
+    setup = installer("Windows program", version)
     publisher, package = WINGET_ID.split(".")
     base = f"winget/manifests/{publisher[0].lower()}/{publisher}/{package}/{version}/{WINGET_ID}"
-    notes = "\n".join("  " + line for line in background_notes(
-        version, r'dutchman-print --data-dir "$HOME\print-data" service-file --output dutchman-print.xml'))
 
     def manifest(kind: str, body: str) -> str:
         return (f"# yaml-language-server: $schema=https://aka.ms/winget-manifest.{kind}."
@@ -149,19 +184,23 @@ def winget(version: str, sums: dict[str, str]) -> dict[str, str]:
     return {
         f"{base}.yaml": manifest("version", "DefaultLocale: en-US\n"),
         f"{base}.installer.yaml": manifest("installer", f"""\
-InstallerType: zip
-NestedInstallerType: portable
-NestedInstallerFiles:
-- RelativeFilePath: {folder}\\{binary}
-  PortableCommandAlias: dutchman-print
+InstallerType: inno
+Scope: user
+UpgradeBehavior: install
+Commands:
+- dutchman-print
+ExpectedReturnCodes:
+- InstallerReturnCode: 7
+  ReturnResponse: packageInUse
+ProductCode: "{WINDOWS_PRODUCT}"
 Installers:
 - Architecture: x64
-  InstallerUrl: {download(WINDOWS, version)}
-  InstallerSha256: "{sums[WINDOWS].upper()}"
+  InstallerUrl: {download(setup, version)}
+  InstallerSha256: "{sums[setup].upper()}"
 """),
         f"{base}.locale.en-US.yaml": manifest("defaultLocale", f"""\
 PackageLocale: en-US
-Publisher: Dutchman
+Publisher: Dutchman CAD
 PublisherUrl: https://github.com/dutchman-cad
 PackageName: Dutchman Print
 PackageUrl: {REPOSITORY}
@@ -170,8 +209,7 @@ LicenseUrl: {REPOSITORY}/blob/v{version}/LICENSE
 ShortDescription: {DESCRIPTION}
 Moniker: dutchman-print
 ReleaseNotesUrl: {REPOSITORY}/releases/tag/v{version}
-InstallationNotes: |-
-{notes}
+InstallationNotes: Open Dutchman Print from the Start menu. It runs until you quit it.
 """),
     }
 
@@ -189,6 +227,7 @@ def scoop(version: str, sums: dict[str, str]) -> dict[str, str]:
         "architecture": {"64bit": {
             "url": download(WINDOWS, version), "hash": sums[WINDOWS], "extract_dir": folder}},
         "bin": binary,
+        "shortcuts": [["dutchman-print-app.exe", "Dutchman Print"]],
     }
     return {"scoop/bucket/dutchman-print.json": json.dumps(manifest, indent=4) + "\n"}
 
@@ -261,7 +300,7 @@ def write(version: str, checksums: Path, output: Path) -> list[Path]:
     """Write every package, or nothing when the input is not one complete final release."""
     sums = read_checksums(checksums, version)
     files: dict[str, str] = {}
-    for package in (homebrew, winget, scoop, arch):
+    for package in (homebrew, cask, winget, scoop, arch):
         files |= package(version, sums)
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
         raise ValueError(f"{output} already exists and is not an empty folder. Choose a new one.")

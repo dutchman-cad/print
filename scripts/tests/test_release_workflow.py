@@ -15,6 +15,8 @@ import zipfile
 
 import yaml
 
+from release_files import add_installers
+
 SCRIPTS = Path(__file__).resolve().parents[1]
 ROOT = SCRIPTS.parent
 
@@ -178,13 +180,15 @@ class Archives(Folder):
         for item in ("README.md", "LICENSE", "NOTICE", "release-notes.md"):
             (self.root / item).write_text(f"Synthetic {item}\n")
         for target in packaging.TARGETS:
-            path = self.root / "target" / target / "release" / packaging.names(target, "0.1.0")[1]
+            path = self.root / "target" / target / "release" / "any"
             path.parent.mkdir(parents=True)
-            path.write_bytes(b"synthetic binary\n")
-            path.chmod(0o644)
+            for program in packaging.programs(target):
+                path.with_name(program).write_bytes(b"synthetic binary\n")
+                path.with_name(program).chmod(0o644)
             (path.parent / packaging.NOTICES).write_text(f"Synthetic texts for {target}\n")
             (path.parent / packaging.RUST_NOTICES).write_text("Synthetic library texts\n")
             packaging.package(target, "0.1.0", self.root)
+        add_installers(packaging, self.root, "0.1.0")
         self.linux = self.archive(packaging.TARGETS[0])
 
     def archive(self, target: str) -> Path:
@@ -194,9 +198,10 @@ class Archives(Folder):
         with self.assertRaisesRegex(ValueError, message):
             packaging.verify("0.1.0", self.root)
 
-    def rewrite(self, mode: int = 0o755, skip: str = "", notes: bytes = b"") -> None:
+    def rewrite(self, mode: int = 0o755, skip: str = "", notes: bytes = b"",
+                program: str = "dutchman-print") -> None:
         """Rebuild the Linux archive with a correct checksum but wrong contents."""
-        name, binary, _ = packaging.names(packaging.TARGETS[0], "0.1.0")
+        name = packaging.names(packaging.TARGETS[0], "0.1.0")[0]
         members = packaging.contents(self.linux)
         with tarfile.open(self.linux, "w:gz") as output:
             for path, (old, data) in members.items():
@@ -205,19 +210,22 @@ class Archives(Folder):
                 if notes and path.endswith("/CHANGELOG.md"):
                     data = notes
                 info = tarfile.TarInfo(path)
-                info.size, info.mode = len(data), mode if path == f"{name}/{binary}" else old
+                info.size, info.mode = len(data), mode if path == f"{name}/{program}" else old
                 output.addfile(info, io.BytesIO(data))
         self.linux.with_name(self.linux.name + ".sha256").write_bytes(
             packaging.checksum_line(self.linux))
 
     def test_complete_archives_pass_even_if_the_build_was_not_executable(self):
         packaging.verify("0.1.0", self.root)
-        name, binary, _ = packaging.names(packaging.TARGETS[0], "0.1.0")
-        self.assertEqual(packaging.contents(self.linux)[f"{name}/{binary}"][0], 0o755)
+        name = packaging.names(packaging.TARGETS[0], "0.1.0")[0]
+        for program in packaging.programs(packaging.TARGETS[0]):
+            self.assertEqual(packaging.contents(self.linux)[f"{name}/{program}"][0], 0o755)
 
     def test_a_program_that_is_not_executable_is_refused(self):
-        self.rewrite(mode=0o644)
-        self.refused("dutchman-print is not executable")
+        for program in packaging.programs(packaging.TARGETS[0]):
+            self.rewrite(mode=0o644, program=program)
+            self.refused(f"{program} is not executable")
+            self.rewrite(program=program)
 
     def test_missing_files_and_other_notes_are_refused(self):
         self.rewrite(notes=b"Other notes\n")
@@ -249,9 +257,9 @@ class Archives(Folder):
     def test_a_checksum_of_other_bytes_or_another_archive_is_refused(self):
         checksum = self.linux.with_name(self.linux.name + ".sha256")
         checksum.write_text(f"{hashlib.sha256(b'other').hexdigest()}  {self.linux.name}\n")
-        self.refused("does not match this archive")
+        self.refused("does not match this file")
         checksum.write_bytes(packaging.checksum_line(self.archive(packaging.TARGETS[1])))
-        self.refused("does not match this archive")
+        self.refused("does not match this file")
 
     def test_a_damaged_archive_is_refused(self):
         for target in (packaging.TARGETS[0], packaging.TARGETS[-1]):
@@ -264,6 +272,30 @@ class Archives(Folder):
                 self.refused("cannot be read")
                 archive.write_bytes(kept)
                 line.write_bytes(packaging.checksum_line(archive))
+
+    def test_a_missing_or_damaged_installer_is_refused(self):
+        for name, kind in packaging.installers("0.1.0").items():
+            with self.subTest(name):
+                path = self.root / "dist" / name
+                line = path.with_name(name + ".sha256")
+                kept = path.read_bytes()
+                path.unlink()
+                self.refused("is missing")
+                path.write_bytes(kept + b"x")
+                self.refused("does not match this file")
+                for damaged in (b"", b"<html>Not found</html>"):
+                    path.write_bytes(damaged)
+                    line.write_bytes(packaging.checksum_line(path))
+                    self.refused(f"{name}: is not a complete {kind}")
+                path.write_bytes(kept)
+                line.write_bytes(packaging.checksum_line(path))
+        packaging.verify("0.1.0", self.root)
+
+    def test_an_update_file_of_another_appimage_is_refused(self):
+        path = self.root / "dist/dutchman-print-0.1.0-x86_64.AppImage"
+        path.write_bytes(path.read_bytes() + b" newer")
+        path.with_name(path.name + ".sha256").write_bytes(packaging.checksum_line(path))
+        self.refused("AppImage.zsync: is not a complete AppImage update file")
 
     def test_a_windows_checksum_line_ends_with_a_plain_newline(self):
         def windows(path, text, encoding=None, errors=None, newline=None):
@@ -310,6 +342,10 @@ class Safeguards(unittest.TestCase):
              '          python3 scripts/license-notices.py "$TARGET"\n', ""),
             ("packs a Mac target without the license texts",
              '            python3 scripts/license-notices.py "$target"\n', ""),
+            ("skips the AppImage", '          scripts/package-appimage.sh "$TARGET" "$VERSION"\n', ""),
+            ("skips the Windows installer", "run: python3 scripts/windows-installer.py", "run: ls"),
+            ("skips the disk image", '          scripts/macos-dmg.sh "$VERSION"', '          ls'),
+            ("leaves out the icon program", " --bin dutchman-print-app", ""),
             ("cannot upload again", "          overwrite: true\n", "          overwrite: false\n"),
             ("drafts without the Mac builds", "needs: [metadata, build, macos]",
              "needs: [metadata, build]"),
