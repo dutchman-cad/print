@@ -320,6 +320,7 @@ class Safeguards(unittest.TestCase):
         create = '          gh release create "$tag" --draft'
         for name, old, new in (
             ("publishes", create, create + "=false"),
+            ("dates the Debian package 1970", "          export SOURCE_DATE_EPOCH\n", ""),
             ("publishes later", create, '          gh api -X PATCH "$url"\n' + create),
             ("marks as latest", "--latest=false", "--latest"),
             ("creates the tag", " --verify-tag", ""),
