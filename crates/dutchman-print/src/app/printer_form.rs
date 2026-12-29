@@ -9,7 +9,6 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
-use sha2::{Digest as _, Sha256};
 use tokio::sync::Mutex;
 
 use crate::init::{Existing, Flags};
@@ -102,7 +101,7 @@ fn form(app: &Shared) -> Option<&Arc<Form>> {
     app.config.app.as_ref()?.printer_form.as_ref()
 }
 fn revision(text: &str) -> String {
-    format!("{:x}", Sha256::digest(text.as_bytes()))
+    crate::safety::hash(text.as_bytes())
 }
 pub(crate) async fn info(State(app): State<Shared>) -> Response {
     let Some(form) = form(&app) else {
