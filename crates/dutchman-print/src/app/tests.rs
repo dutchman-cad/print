@@ -573,6 +573,8 @@ fn every_production_child_launch_hides_its_windows_console() {
         ("browser", include_str!("browser.rs"), "command.status()"),
         ("app", include_str!("mod.rs"), "command.spawn()"),
     ] {
+        // `mod tests;` at the top of a file only names another file: the code goes on after it.
+        let source = source.replace("\n#[cfg(test)]\nmod tests;\n", "\n");
         let production = source.split("\n#[cfg(test)]\n").next().unwrap();
         let mut launches = 0;
         for (before, _) in production.match_indices(launch) {
