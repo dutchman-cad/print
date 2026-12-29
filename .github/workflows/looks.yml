@@ -1,48 +1,17 @@
-name: Installer looks (scratch, never merged)
+name: Windows installer try (scratch, never merged)
 on:
   push:
-    branches: [scratch/print-app-looks]
+    branches: [scratch/print-app-windows]
 permissions:
   contents: read
-  actions: read
-env:
-  GH_TOKEN: ${{ github.token }}
 jobs:
   windows:
-    if: false
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - shell: bash
-        run: gh run download "$(cat looks/run)" -R "$GITHUB_REPOSITORY" -n dutchman-print-x86_64-pc-windows-msvc -D get
-      - name: Install, open, quit, and uninstall the real installer
-        shell: powershell
-        run: ./looks/windows.ps1
-      - name: Every wizard page, upgrade and uninstall, with stand-in programs
-        if: always()
-        shell: powershell
+      - shell: powershell
         run: ./scripts/try-windows-installer.ps1 -Pictures shots\wizard -AllowAdministrator
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
-        with: {name: looks-windows, path: shots/}
-  mac:
-    runs-on: macos-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - run: gh run download "$(cat looks/run)" -R "$GITHUB_REPOSITORY" -n dutchman-print-macos -D get
-      - run: bash looks/mac.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with: {name: looks-mac, path: shots/}
-  linux:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - run: gh run download "$(cat looks/run)" -R "$GITHUB_REPOSITORY" -n dutchman-print-x86_64-unknown-linux-gnu -D get
-      - run: bash looks/linux.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with: {name: looks-linux, path: shots/}
+        with: {name: wizard, path: "shots/\n.lane/try-windows-installer/*.log"}
