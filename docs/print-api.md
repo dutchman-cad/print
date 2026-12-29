@@ -14,11 +14,15 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 
 | Method and path | Request | Success |
 |---|---|---|
-| `GET /healthz` | No body | 200, `{"service":"dutchman-print","api":1}` for Dutchman Print; optional `last_save_failed_at` (Unix seconds) after a failed state save |
+| `GET /healthz` | No body | 200, `{"service":"dutchman-print","api":1}` for Dutchman Print; optional `last_save_failed_at` (Unix seconds) after a failed state save. A service started as an [app](#app-quit) adds `app`, the random id from its data folder, and `version` |
 | `GET /` | No body | 200, the read-only [farm page](print.md#farm-page) of Dutchman Print as `text/html`; not part of the job API. 404 when turned off |
 | `GET /farm` | No body | The same page as `/` |
 | `GET /farm.js` | No body | 200, the farm page's script |
 | `GET /farm.css` | No body | 200, the farm page's style sheet |
+| `GET /icon.png` | No body | 200, the compiled Print mark as `image/png`; same page policy |
+| `GET /notices` | No body | 200, the text of NOTICE as `text/plain`; third-party notices are beside the program |
+| `GET /app.js` | No body | 200, app quit controls; route exists only in app mode |
+| `POST /app/quit` | No body; `X-Dutchman-Print-App: quit` | 200, message described in [App quit](#app-quit); route exists only in app mode |
 | `GET /api/v1/history` | Optional `printer`, `outcome`, `since`, `limit`, and `format` (`json` or `csv`) query fields | 200, array of history records, newest first; `text/csv` with `format=csv` |
 | `GET /api/v1/history/summary` | Optional `printer` and `since` query fields | 200, per-printer and total job counts, rates, and print times |
 | `GET /api/v1/printers` | No body | 200, array of printer objects |
@@ -66,6 +70,37 @@ these browser headers are allowed.
 GET routes also accept HEAD (without a response body). HEAD `/healthz` passes through
 authentication and initialization; only GET `/healthz` bypasses them. Unsupported methods
 return 405 with `Allow`; unknown paths return 404 after the same guards.
+
+## App quit
+
+A service started by `dutchman-print open` or the icon program serves a page titled
+Dutchman Print, with its version, license, private config setup guidance when simulated,
+and a Quit button. The normal farm script remains read-only; only the app script can
+quit the service. The page's strict content policy permits only its compiled local assets.
+The icon, notices, and app script use the same authentication and page setting as the farm.
+These routes read no job files, so damaged saved state cannot prevent opening the page or quitting.
+
+POST /app/quit exists only in app mode; `serve` returns 404. GET cannot quit (405
+in app mode). The request must pass the usual Host, origin, fetch-site, content-type,
+and login guards, and must include the custom header `X-Dutchman-Print-App: quit`.
+There is no cross-origin access permission. No printer confirmation token is consumed;
+this is a local process action, never a machine action.
+
+Without the header, 403 reports
+`Use Quit Dutchman Print on this app's page and confirm it.`
+While another changing request is in progress, 409 reports
+`An action is still in progress. Wait for its result, then quit Dutchman Print again.`
+Those errors use the existing JSON error envelope and make no statement about the
+other request's delivery. They never acquire a printer lock or delay Stop or Cancel.
+On success the reply is:
+
+```json
+{"message":"Dutchman Print has quit. Prints already running go on. Open Dutchman Print again to return."}
+```
+
+The existing orderly shutdown drains accepted requests before releasing printer
+connections. Quit itself never sends, cancels, stops, retries, expires, or forgets a job.
+The browser replaces the farm with the quit message and opening instructions.
 
 ## Prepare a job
 
