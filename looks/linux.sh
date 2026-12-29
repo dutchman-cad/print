@@ -23,4 +23,7 @@ export DUTCHMAN_PRINT_DATA=$PWD/data-appimage
 xvfb-run -a "$image" & wait_up
 google-chrome --headless --no-sandbox --window-size=1440,900 --screenshot=shots/first-page.png http://127.0.0.1:8730/ 2>/dev/null
 google-chrome --headless --no-sandbox --force-dark-mode --blink-settings=preferredColorScheme=0 --window-size=1440,900 --screenshot=shots/first-page-dark.png http://127.0.0.1:8730/ 2>/dev/null
+python3 -m venv venv && venv/bin/pip -q install selenium
+venv/bin/python looks/form.py
+ls -R "$DUTCHMAN_PRINT_DATA" | head -40
 "$image" --quit; echo "AppImage quit: $?"; wait

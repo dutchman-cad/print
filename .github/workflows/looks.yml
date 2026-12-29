@@ -9,7 +9,6 @@ env:
   GH_TOKEN: ${{ github.token }}
 jobs:
   windows:
-    if: false
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
