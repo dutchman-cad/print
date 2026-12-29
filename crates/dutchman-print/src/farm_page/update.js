@@ -4,6 +4,9 @@
   const news = document.getElementById("update-news");
   const status = document.getElementById("update-status");
   const checked = document.getElementById("update-checked");
+  const box = document.getElementById("update-enabled");
+  // Counts the clicks, so an older answer cannot undo a newer choice on the page.
+  let choice = 0;
   let latest = null;
   let dismissed = null;
   let timer;
@@ -18,6 +21,8 @@
   function draw(body) {
     news.hidden = true;
     checked.textContent = "";
+    box.checked = body.enabled === true;
+    box.disabled = false;
     latest = null;
     if (body.enabled !== true) {
       status.textContent = "Update checks are switched off.";
@@ -41,6 +46,7 @@
     if (hasTime) checked.textContent = `Last checked ${time.toLocaleString()}`;
   }
   async function refresh() {
+    const before = choice;
     try {
       const response = await fetch("/app/update", {
         credentials: "same-origin",
@@ -49,12 +55,40 @@
       });
       if (!response.ok) throw new Error("Unavailable");
       const body = await response.json();
-      if (!stopped) draw(body);
+      if (!stopped && before === choice) draw(body);
     } catch (_) {
-      if (!stopped) status.textContent = "Could not check for a new version";
+      if (!stopped && before === choice) status.textContent = "Could not check for a new version";
     }
     if (!stopped) timer = setTimeout(refresh, 60000);
   }
+  box.addEventListener("change", async () => {
+    const enabled = box.checked;
+    choice += 1;
+    box.disabled = true;
+    try {
+      const response = await fetch("/app/update", {
+        method: "POST",
+        headers: { "X-Dutchman-Print-App": "quit", "Content-Type": "application/json" },
+        credentials: "same-origin",
+        mode: "same-origin",
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+        body: JSON.stringify({ enabled }),
+      });
+      const body = await response.json();
+      if (stopped) return;
+      if (response.ok) {
+        draw(body);
+        return;
+      }
+      status.textContent = body.error || "The update setting was not saved. Try again.";
+      box.checked = !enabled;
+    } catch (_) {
+      if (stopped) return;
+      status.textContent = "Cannot read the result. Reload the page to see the setting.";
+      box.checked = !enabled;
+    }
+    box.disabled = false;
+  });
   function stop() {
     stopped = true;
     clearTimeout(timer);

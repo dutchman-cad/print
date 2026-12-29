@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::extract::rejection::JsonRejection;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -97,6 +98,21 @@ fn protected(headers: &HeaderMap) -> bool {
         .and_then(|v| v.to_str().ok())
         == Some("quit")
 }
+type Sent<T> = Result<Json<T>, JsonRejection>;
+fn unreadable(status: StatusCode) -> Response {
+    problem(
+        status,
+        "The form could not be read. Check its fields and try again.",
+    )
+}
+/// The reader's own message can repeat what was typed, so only its status is kept.
+fn read<T>(sent: Sent<T>) -> Result<T, StatusCode> {
+    match sent {
+        Ok(Json(input)) => Ok(input),
+        Err(error) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => Err(error.status()),
+        Err(_) => Err(StatusCode::BAD_REQUEST),
+    }
+}
 fn form(app: &Shared) -> Option<&Arc<Form>> {
     app.config.app.as_ref()?.printer_form.as_ref()
 }
@@ -116,8 +132,68 @@ pub(crate) async fn info(State(app): State<Shared>) -> Response {
     }
     let demo = state.snapshot.config.backend.kind == "simulated";
     Json(serde_json::json!({"path": form.path, "revision": revision(&state.snapshot.text),
-        "simulated": demo, "can_remove_simulated": demo && state.snapshot.text == super::files::DEMO && crate::server::demo_removable(&app).await,
+        "simulated": demo, "can_remove_simulated": demo && super::files::is_demo(&state.snapshot.text) && crate::server::demo_removable(&app).await,
         "message": state.message, "pending_restart": state.rollback.is_some()})).into_response()
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UpdateChecks {
+    enabled: bool,
+}
+/// Saves the page's update-check box in the config and follows it at once, without a restart.
+pub(crate) async fn update_checks(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    sent: Sent<UpdateChecks>,
+) -> Response {
+    if !protected(&headers) {
+        return problem(
+            StatusCode::FORBIDDEN,
+            "Use the update setting on this app's page.",
+        );
+    }
+    let (Some(session), Some(form)) = (&app.config.app, form(&app)) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let enabled = match read(sent) {
+        Ok(input) => input.enabled,
+        Err(status) => {
+            return problem(
+                status,
+                "The update setting could not be read. Reload the page and try again.",
+            )
+        }
+    };
+    let Ok(mut state) = form.state.try_lock() else {
+        return problem(
+            StatusCode::CONFLICT,
+            "Another config change is in progress. Wait for its result.",
+        );
+    };
+    if state.rollback.is_some() {
+        return problem(StatusCode::CONFLICT, "A printer is saved for the next start. Use Restart Print, then change the update setting.");
+    }
+    let path = form.path.clone();
+    let changed = tokio::task::spawn_blocking(move || {
+        // Read again: someone may have edited the file since the page opened.
+        let old = Existing::read(&path).map_err(drop)?;
+        let text = super::files::with_update_checks(&old.text, enabled)?;
+        if text == old.text {
+            return Ok(old);
+        }
+        let new = old.rewritten(text).map_err(drop)?;
+        old.replace(&path, &new.text).map_err(drop)?;
+        Ok::<_, ()>(new)
+    })
+    .await;
+    let Ok(Ok(snapshot)) = changed else {
+        return problem(StatusCode::CONFLICT, "The update setting was not saved. Check that the config file is valid and that you can write to it, then try again.");
+    };
+    state.snapshot = snapshot;
+    session
+        .check_updates(app.config.storage.data_dir.clone(), enabled)
+        .await;
+    Json(session.updates.status()).into_response()
 }
 pub(crate) async fn find(State(app): State<Shared>, headers: HeaderMap) -> Response {
     if !protected(&headers) {
@@ -144,7 +220,7 @@ pub(crate) async fn find(State(app): State<Shared>, headers: HeaderMap) -> Respo
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct Input {
+pub(crate) struct Input {
     revision: String,
     kind: String,
     name: String,
@@ -248,7 +324,7 @@ impl Input {
 pub(crate) async fn certificate(
     State(app): State<Shared>,
     headers: HeaderMap,
-    body: axum::body::Bytes,
+    sent: Sent<Input>,
 ) -> Response {
     if !protected(&headers) {
         return problem(
@@ -265,14 +341,9 @@ pub(crate) async fn certificate(
             "A connection check or search is already running. Wait for its result.",
         );
     };
-    let input: Input = match serde_json::from_slice(&body) {
+    let input = match read(sent) {
         Ok(input) => input,
-        Err(_) => {
-            return problem(
-                StatusCode::BAD_REQUEST,
-                "The form could not be read. Check its fields and try again.",
-            )
-        }
+        Err(status) => return unreadable(status),
     };
     if input.kind != "bambu" {
         return problem(
@@ -314,7 +385,7 @@ fn login_refused(printer: &crate::backend::Printer) -> bool {
 pub(crate) async fn check(
     State(app): State<Shared>,
     headers: HeaderMap,
-    body: axum::body::Bytes,
+    sent: Sent<Input>,
 ) -> Response {
     if !protected(&headers) {
         return problem(
@@ -331,14 +402,9 @@ pub(crate) async fn check(
             "A connection check or search is already running. Wait for its result.",
         );
     };
-    let input: Input = match serde_json::from_slice(&body) {
+    let input = match read(sent) {
         Ok(input) => input,
-        Err(_) => {
-            return problem(
-                StatusCode::BAD_REQUEST,
-                "The form could not be read. Check its fields and try again.",
-            )
-        }
+        Err(status) => return unreadable(status),
     };
     let setup = match input.build() {
         Ok(setup) => setup,
@@ -380,7 +446,7 @@ pub(crate) async fn check(
 pub(crate) async fn save(
     State(app): State<Shared>,
     headers: HeaderMap,
-    body: axum::body::Bytes,
+    sent: Sent<Input>,
 ) -> Response {
     if !protected(&headers) {
         return problem(
@@ -391,14 +457,9 @@ pub(crate) async fn save(
     let Some(form) = form(&app) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let input: Input = match serde_json::from_slice(&body) {
+    let input = match read(sent) {
         Ok(input) => input,
-        Err(_) => {
-            return problem(
-                StatusCode::BAD_REQUEST,
-                "The form could not be read. Check its fields and try again.",
-            )
-        }
+        Err(status) => return unreadable(status),
     };
     let mut state = match form.state.try_lock() {
         Ok(state) => state,
@@ -452,10 +513,24 @@ pub(crate) async fn save(
         if !input.remove_simulated || !crate::server::demo_removable(&app).await {
             return problem(StatusCode::CONFLICT, "The simulated setup cannot be mixed with real printers in this config. Finish its jobs and select Remove the simulated printer before saving.");
         }
-        if state.snapshot.text != super::files::DEMO {
+        if !super::files::is_demo(&state.snapshot.text) {
             return problem(StatusCode::CONFLICT, "This simulated config has been customized. It cannot be replaced safely from this form. Keep it and use a separate config for your real printer.");
         }
-        setup.text
+        // The choice about update checks is the person's, not the demo's.
+        if state.snapshot.text == super::files::DEMO {
+            setup.text
+        } else {
+            let on = state.snapshot.config.server.app.check_for_updates;
+            match super::files::with_update_checks(&setup.text, on) {
+                Ok(text) => text,
+                Err(()) => {
+                    return problem(
+                        StatusCode::BAD_REQUEST,
+                        "These fields do not produce a valid config. Check them and try again.",
+                    )
+                }
+            }
+        }
     } else {
         match crate::init::app_build(&match input.flags() { Ok(flags) => flags, Err(message) => return problem(StatusCode::BAD_REQUEST, message) }, &state.snapshot) {
             Ok(setup) => setup.text,
@@ -772,6 +847,8 @@ mod tests {
             "/app/printers/certificate",
             "/app/printers/save",
             "/app/printers/restart",
+            "/app/update",
+            "/app/demo-print",
             "/printer.js",
         ] {
             assert_eq!(
@@ -794,9 +871,238 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         let html = text(app.oneshot(page).await.unwrap()).await;
-        let (top, rest) = html.split_once("</nav>").unwrap();
-        assert!(top.contains("<a href=\"#add-printer\">Add a printer</a>"));
-        assert!(rest.contains("<h2 id=\"add-printer\">"));
+        let (top, rest) = html.split_once("</header>").unwrap();
+        for fact in [
+            "class=\"primary\" type=\"button\" aria-controls=\"printer-setup\">Add a printer</button>",
+            "#using-it-from-solidcraft\"",
+            "#upload-from-a-slicer\"",
+        ] {
+            assert!(top.contains(fact), "{fact}");
+        }
+        let form = rest.find("<section id=\"printer-setup\" hidden").unwrap();
+        assert!(form < rest.find("id=\"printers\"").unwrap());
+        // The fixture has no first-open config, so this is the page for real printers.
+        let stop = rest
+            .find("To stop a print, use Stop on the printer")
+            .unwrap();
+        assert!(stop < rest.find("id=\"printer-list\"").unwrap());
+        assert!(!html.contains("demo-print"));
+        assert!(!html.contains("data-simulated"));
+        assert!(!html.contains("check_for_updates"));
+        assert!(!html.contains("only-shows"));
+    }
+    /// The fixture as the first open makes it: one simulated printer the demo may use.
+    fn first_open() -> (
+        tempfile::TempDir,
+        Arc<Form>,
+        Arc<super::super::Session>,
+        axum::Router,
+    ) {
+        let (root, form, _, _) = fixture();
+        let (mut session, _) = super::super::Session::new(Some(form.path.clone()), "a".repeat(32));
+        Arc::get_mut(&mut session).unwrap().printer_form = Some(form.clone());
+        let app = router(&root, &session, super::super::files::DEMO);
+        (root, form, session, app)
+    }
+    fn router(
+        root: &tempfile::TempDir,
+        session: &Arc<super::super::Session>,
+        config: &str,
+    ) -> axum::Router {
+        let config = crate::config::Config::from_text(config, None).unwrap();
+        let backend = Arc::new(
+            crate::simulated::Simulated::new(config, Arc::new(crate::simulated::WallClock))
+                .unwrap(),
+        );
+        let mut settings = crate::ServerConfig {
+            app: Some(session.clone()),
+            ..Default::default()
+        };
+        settings.storage.data_dir = root.path().join("first-open-data");
+        super::super::files::private_dir(&settings.storage.data_dir).unwrap();
+        crate::router(backend, settings)
+    }
+    async fn get(app: &axum::Router, path: &str) -> serde_json::Value {
+        let request = Request::builder()
+            .uri(path)
+            .header("host", "127.0.0.1:8730")
+            .body(Body::empty())
+            .unwrap();
+        serde_json::from_str(&text(app.clone().oneshot(request).await.unwrap()).await).unwrap()
+    }
+    #[tokio::test]
+    async fn one_click_runs_a_whole_print_on_the_simulated_printer() {
+        let (_root, _form, _session, app) = first_open();
+        let page = Request::builder()
+            .uri("/farm")
+            .header("host", "127.0.0.1:8730")
+            .body(Body::empty())
+            .unwrap();
+        let html = text(app.clone().oneshot(page).await.unwrap()).await;
+        assert!(html.contains(">Try a demo print</button>"));
+        assert!(html.contains("data-simulated=\"yes\""));
+
+        let mut bare = request("/app/demo-print", "");
+        bare.headers_mut().remove("x-dutchman-print-app");
+        let refused = app.clone().oneshot(bare).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        let mut other = request("/app/demo-print", "");
+        other
+            .headers_mut()
+            .insert("origin", "https://elsewhere.invalid".parse().unwrap());
+        let refused = app.clone().oneshot(other).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        assert_eq!(get(&app, "/api/v1/printers").await[0]["state"], "idle");
+
+        let started = app
+            .clone()
+            .oneshot(request("/app/demo-print", ""))
+            .await
+            .unwrap();
+        assert_eq!(started.status(), StatusCode::OK);
+        let job: serde_json::Value = serde_json::from_str(&text(started).await).unwrap();
+        assert_eq!(job["name"], "Demo print");
+        let printers = get(&app, "/api/v1/printers").await;
+        assert_eq!(printers[0]["state"], "printing");
+        assert_eq!(printers[0]["job_name"], "Demo print");
+
+        // A second click starts nothing more and leaves no job waiting.
+        let again = app
+            .clone()
+            .oneshot(request("/app/demo-print", ""))
+            .await
+            .unwrap();
+        assert_eq!(again.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            get(&app, "/api/v1/jobs").await["jobs"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+    }
+    #[tokio::test]
+    async fn the_demo_print_is_refused_for_every_real_printer() {
+        // The page of a real farm has no demo, whatever the request says.
+        let (_root, _form, _session, app) = fixture();
+        let refused = app
+            .clone()
+            .oneshot(request("/app/demo-print", ""))
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::CONFLICT);
+        assert!(text(refused)
+            .await
+            .contains("Your printers were left alone"));
+        assert_eq!(
+            get(&app, "/api/v1/jobs").await["jobs"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+
+        // Even a session that still says "simulated" is not believed over the backend.
+        let (root, _form, session, _) = first_open();
+        let value = clean_input("octoprint");
+        let setup = value.build().unwrap();
+        let config = crate::config::Config::from_text(&setup.text, None).unwrap();
+        let backend = Arc::new(crate::printers::Printers::new(config).unwrap());
+        let mut settings = crate::ServerConfig {
+            app: Some(session.clone()),
+            ..Default::default()
+        };
+        settings.storage.data_dir = root.path().join("real-data");
+        let app = crate::router(backend, settings);
+        let refused = app
+            .clone()
+            .oneshot(request("/app/demo-print", ""))
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::CONFLICT);
+        assert!(text(refused)
+            .await
+            .contains("only for the simulated printer"));
+        assert_eq!(
+            get(&app, "/api/v1/jobs").await["jobs"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+
+        // While a real printer takes the demo's place, nothing starts either.
+        let (_root, _form, session, app) = first_open();
+        session
+            .printer_form
+            .as_ref()
+            .unwrap()
+            .removing_demo
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let refused = app.oneshot(request("/app/demo-print", "")).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::CONFLICT);
+    }
+    #[tokio::test]
+    async fn the_update_box_is_saved_in_the_config_and_followed_at_once() {
+        let (_root, form, _session, app) = first_open();
+        let change = |body: &'static str| {
+            let app = app.clone();
+            async move {
+                let response = app.oneshot(request("/app/update", body)).await.unwrap();
+                (response.status(), text(response).await)
+            }
+        };
+        let (status, body) = change(r#"{"enabled":true}"#).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(get(&app, "/app/update").await["enabled"], true);
+        let (status, _) = change(r#"{"enabled":false}"#).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(get(&app, "/app/update").await["enabled"], false);
+        let saved = std::fs::read_to_string(&form.path).unwrap();
+        assert!(saved.starts_with(super::super::files::DEMO));
+        assert!(saved.ends_with("[app]\ncheck_for_updates = false\n"));
+        // It is still the first-open config, so a real printer can take its place.
+        assert_eq!(
+            get(&app, "/app/printers").await["can_remove_simulated"],
+            true
+        );
+
+        for wrong in [
+            "",
+            "{}",
+            r#"{"enabled":"synthetic-secret"}"#,
+            r#"{"enabled":true,"x":1}"#,
+        ] {
+            let (status, body) = change(wrong).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(!body.contains("synthetic-secret"));
+        }
+        let mut bare = request("/app/update", r#"{"enabled":true}"#);
+        bare.headers_mut().remove("x-dutchman-print-app");
+        let refused = app.clone().oneshot(bare).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        assert_eq!(std::fs::read_to_string(&form.path).unwrap(), saved);
+
+        // The choice stays when a real printer takes the demo's place.
+        let mut body = serde_json::json!({
+            "kind": "octoprint", "name": "Bench", "address": "http://127.0.0.1:9",
+            "api_key": "k", "remove_simulated": true,
+        });
+        body["revision"] = get(&app, "/app/printers").await["revision"].clone();
+        let response = app
+            .clone()
+            .oneshot(request("/app/printers/save", &body.to_string()))
+            .await
+            .unwrap();
+        let status = response.status();
+        assert_eq!(status, StatusCode::OK, "{}", text(response).await);
+        let real = std::fs::read_to_string(&form.path).unwrap();
+        assert!(real.contains("octoprint") && !real.contains("simulated"));
+        assert!(real.contains("check_for_updates = false"));
+        // Until the restart, the file belongs to the saved printer.
+        let (status, _) = change(r#"{"enabled":true}"#).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(std::fs::read_to_string(&form.path).unwrap(), real);
     }
     #[tokio::test]
     async fn a_refused_login_names_the_key_and_not_the_address() {

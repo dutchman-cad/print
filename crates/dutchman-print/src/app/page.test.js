@@ -82,6 +82,31 @@ test("an action still in progress leaves the farm visible and allows another qui
   assert.deepEqual(view.events, []);
 });
 
+test("the demo print is one protected request, says what happened, and refreshes the farm", async () => {
+  const view = page({ ok: true, json: async () => ({}) });
+  assert.equal(view.requests.length, 0);
+  await view.node("demo-print").click();
+  assert.equal(view.requests.length, 1);
+  const { url, options } = view.requests[0];
+  assert.equal(url, "/app/demo-print");
+  assert.equal(options.method, "POST");
+  assert.equal(options.headers["X-Dutchman-Print-App"], "quit");
+  assert.equal(options.mode, "same-origin");
+  assert.match(view.node("demo-result").textContent, /has started/);
+  assert.deepEqual(view.events, ["dutchman-print-refresh"]);
+  assert.equal(view.node("demo-print").disabled, false);
+});
+
+test("a refused or unread demo print is said and never repeated", async () => {
+  const refused = page({ ok: false, json: async () => ({ error: "Not idle." }) });
+  await refused.node("demo-print").click();
+  assert.equal(refused.node("demo-result").textContent, "Not idle.");
+  const lost = page(new Error("synthetic disconnect"));
+  await lost.node("demo-print").click();
+  assert.equal(lost.requests.length, 1);
+  assert.match(lost.node("demo-result").textContent, /Cannot read the result/);
+});
+
 test("an unreadable quit result is not retried automatically", async () => {
   const view = page(new Error("synthetic disconnect"));
   await view.node("quit-confirm").click();
@@ -98,6 +123,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const test = require('node:test');
 const script = fs.readFileSync(require('node:path').join(__dirname, '../farm_page/printer.js'), 'utf8');
+const inputsOf = (node) => (node.children || []).flatMap(item => [item, ...inputsOf(item)]);
 function printerPage(reply = {}) {
   const nodes = new Map(), requests = [];
   function element() {
@@ -124,7 +150,7 @@ test('manual fields match kind, secrets are passwords, removal is off with unfin
   const view = printerPage();
   await view.node('printer-manual').listeners.click();
   const fields = view.node('printer-fields');
-  const inputs = fields.children.flatMap(row => row.children || []);
+  const inputs = inputsOf(fields);
   const get = name => inputs.find(input => input.name === name);
   assert.equal(get('api_key').type, 'password');
   assert.equal(get('password').type, 'password');
@@ -137,12 +163,38 @@ test('manual fields match kind, secrets are passwords, removal is off with unfin
 test('a finished demo makes room by default, and only real printers are offered', async () => {
   const view = printerPage({ can_remove_simulated: true });
   await view.node('printer-manual').listeners.click();
-  const inputs = view.node('printer-fields').children.flatMap(row => row.children || []);
+  const inputs = inputsOf(view.node('printer-fields'));
   const get = name => inputs.find(input => input.name === name);
   assert.equal(get('remove_simulated').checked, true);
   assert.equal(get('remove_simulated').disabled, false);
   assert.equal(get('kind').children.some(option => option.value === 'simulated'), false);
   assert.equal(get('nozzle_diameter').step, 'any');
+});
+test('saving is the main button and comes first; address help fits the kind', async () => {
+  const view = printerPage();
+  await view.node('printer-manual').listeners.click();
+  const all = () => inputsOf(view.node('printer-fields'));
+  const labels = () => all().map(item => item.textContent);
+  assert.ok(labels().indexOf('Save printer') < labels().indexOf('Check the connection'));
+  assert.equal(all().find(item => item.textContent === 'Save printer').className, 'primary');
+  assert.match(view.node('printer-address-help').textContent, /http:/);
+  const kind = all().find(item => item.name === 'kind');
+  kind.value = 'bambu';
+  kind.listeners.change();
+  assert.doesNotMatch(view.node('printer-address-help').textContent, /http/);
+});
+test('the section opens on a click, or by itself for news about a saved printer', async () => {
+  const quiet = printerPage();
+  quiet.node('printer-setup').hidden = true;
+  await new Promise(setImmediate);
+  assert.equal(quiet.node('printer-setup').hidden, true);
+  quiet.node('open-setup').listeners.click();
+  assert.equal(quiet.node('printer-setup').hidden, false);
+  assert.equal(quiet.node('add-printer').focused, true);
+  const news = printerPage({ message: 'Printer added.' });
+  news.node('printer-setup').hidden = true;
+  await new Promise(setImmediate);
+  assert.equal(news.node('printer-setup').hidden, false);
 });
 test('discovery is an explicit protected same-origin POST', async () => {
   const view = printerPage();
