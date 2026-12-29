@@ -301,8 +301,6 @@ pub(crate) async fn certificate(
     }
 }
 
-const LOGIN_REFUSED: &str = "Key, user, password, or access code: the printer refused the login. Check these fields on the printer.";
-
 /// Backends report a refused login as an offline printer whose detail names the reason.
 fn login_refused(printer: &crate::backend::Printer) -> bool {
     printer.state == crate::backend::PrinterState::Offline
@@ -364,13 +362,17 @@ pub(crate) async fn check(
         let _ = backend.shutdown().await;
         result
     };
-    let result = tokio::time::timeout(Duration::from_secs(15), read).await;
+    let result = match tokio::time::timeout(Duration::from_secs(15), read).await {
+        Ok(Ok(printer)) if login_refused(&printer) => {
+            Ok(Err(crate::backend::Error::Authentication))
+        }
+        result => result,
+    };
     let checked = matches!(&result, Ok(Ok(printer)) if printer.state != crate::backend::PrinterState::Offline);
     let message = match result {
-        Ok(Ok(printer)) if login_refused(&printer) => LOGIN_REFUSED.into(),
         Ok(Ok(printer)) if printer.state == crate::backend::PrinterState::Offline => "Address: the printer reports offline. Check its address and network connection before relying on its status. You can save without a successful check.".into(),
         Ok(Ok(printer)) => format!("Status read once: {}. This does not check whether the bed is clear or authorize a print.", printer.state),
-        Ok(Err(crate::backend::Error::Authentication)) => LOGIN_REFUSED.into(),
+        Ok(Err(crate::backend::Error::Authentication)) => "Key, user, password, or access code: the printer refused the login. Check these fields on the printer.".into(),
         _ => "Address: Print could not read status. Check the address and network connection; for Bambu also check the serial and certificate. You can save without a successful check.".into(),
     };
     Json(serde_json::json!({"message": message, "checked": checked})).into_response()
@@ -784,6 +786,19 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn the_top_of_the_page_leads_to_the_form() {
+        let (_root, _form, _session, app) = fixture();
+        let page = Request::builder()
+            .uri("/farm")
+            .header("host", "127.0.0.1:8730")
+            .body(Body::empty())
+            .unwrap();
+        let html = text(app.oneshot(page).await.unwrap()).await;
+        let (top, rest) = html.split_once("</nav>").unwrap();
+        assert!(top.contains("<a href=\"#add-printer\">Add a printer</a>"));
+        assert!(rest.contains("<h2 id=\"add-printer\">"));
+    }
+    #[tokio::test]
     async fn a_refused_login_names_the_key_and_not_the_address() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
@@ -807,7 +822,10 @@ mod tests {
                 .unwrap();
             assert_eq!(response.status(), StatusCode::OK, "{kind}");
             let body = text(response).await;
-            assert!(body.contains(LOGIN_REFUSED), "{kind}: {body}");
+            assert!(
+                body.contains("the printer refused the login"),
+                "{kind}: {body}"
+            );
             assert!(body.contains("\"checked\":false"), "{kind}: {body}");
             assert!(!body.contains("synthetic-secret"), "{kind}");
         }
