@@ -2,13 +2,14 @@
 
 Dutchman Print is a local companion that prepares and sends print jobs from
 [SolidCraft](https://github.com/tangency-labs/solidcraft) through an open job API.
-It slices with your own PrusaSlicer or OrcaSlicer, installed separately.
+It slices with your own PrusaSlicer or OrcaSlicer, installed separately, or prints files that are already sliced.
 
 Tested against simulated printers. Work through the [hardware checklist](docs/hardware-checklist.md)
 before you rely on a printer.
 
 ## Features
 
+- Open it like any other app and add your printer on its page, or use it from the command line.
 - Prepare and estimate jobs from 3MF or STL files with separately installed slicers, or print
   [files that are already sliced](docs/print.md#already-sliced-files).
 - Take files from a slicer's own [Upload button](docs/print.md#upload-from-a-slicer), then find and
@@ -99,11 +100,9 @@ To see which computer you have:
   Intel or AMD. There is no build for an "ARM-based processor", and the Intel one has not been
   tried there.
 
-Each archive holds one folder with the command line program, the program behind the icon, this README, the changelog for that version,
-and the license files. The `.sha256` check finds a damaged or incomplete download. It does not
+Each archive holds one folder with the command line program, the program behind the app's icon,
+this README, the changelog for that version, and the license files. The `.sha256` check finds a damaged or incomplete download. It does not
 prove who made the file, so download only from the releases page.
-
-Packages for Homebrew, winget, Scoop, and Arch Linux come with a later release.
 
 **The programs are not signed**, so macOS and Windows may block them the first time. The steps
 below allow this one file. Leave the system's protection switched on.
@@ -227,8 +226,15 @@ system's temporary folder, which the system may empty; choose a
 
 ## First run
 
-**With the app:** open Dutchman Print. Its page shows a simulated printer to try, and how to set up
-your own printer. [Open the app](docs/print.md#open-the-app) says where it keeps your files.
+**With the app:**
+
+1. Open Dutchman Print. Its page shows a simulated printer to try.
+2. Under **Add your own printer**, choose **Find printers on my network** or **Enter it myself**.
+   The form says where to find each key or password on the printer.
+3. Choose **Check the connection**, then **Save printer**. The page comes back with your printer.
+
+The form sets up printers for files that are already sliced. To slice with Print, add your slicer
+with `init`, as below. [Open the app](docs/print.md#open-the-app) says where Print keeps your files.
 
 **On the command line:**
 
