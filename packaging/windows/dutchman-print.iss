@@ -42,6 +42,9 @@ WizardStyle=modern dynamic
 DisableWelcomePage=no
 WizardImageFile=wizard-100.bmp,wizard-125.bmp,wizard-150.bmp,wizard-175.bmp,wizard-200.bmp,wizard-250.bmp,wizard-300.bmp
 WizardSmallImageFile=small-100.bmp,small-125.bmp,small-150.bmp,small-175.bmp,small-200.bmp,small-250.bmp,small-300.bmp
+; Without these, dark mode shows Inno Setup's own box and disc.
+WizardImageFileDynamicDark=wizard-100.bmp,wizard-125.bmp,wizard-150.bmp,wizard-175.bmp,wizard-200.bmp,wizard-250.bmp,wizard-300.bmp
+WizardSmallImageFileDynamicDark=small-100.bmp,small-125.bmp,small-150.bmp,small-175.bmp,small-200.bmp,small-250.bmp,small-300.bmp
 WizardImageStretch=yes
 SetupIconFile={#RepoRoot}\assets\icon\DutchmanPrint.ico
 UninstallDisplayIcon={app}\DutchmanPrint.ico
