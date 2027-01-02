@@ -29,19 +29,21 @@ venv/bin/python looks/standard.py demo
 venv/bin/python looks/form.py
 ls -R "$DUTCHMAN_PRINT_DATA" | head -40
 "$image" --quit; echo "AppImage quit: $?"; wait
-# The upgrade: the earlier trial build with one finished demo print, then this build over it.
+# The upgrade: the earlier trial build with a saved printer of its own, then this build over it.
 gh run download "$(cat looks/before)" -R "$GITHUB_REPOSITORY" -n dutchman-print-x86_64-unknown-linux-gnu -D before
 export DUTCHMAN_PRINT_DATA=$PWD/data-upgrade XDG_CONFIG_HOME=$PWD/conf-upgrade
-mkdir -p "$XDG_CONFIG_HOME" keep; mv shots/std-demo-* keep/
+mkdir -p "$XDG_CONFIG_HOME"
+venv/bin/python looks/form.py stand & stand=$!
 sudo apt-get install -yq "./$(ls before/*.deb)"
 xvfb-run -a dutchman-print-app & wait_up
-venv/bin/python looks/standard.py demo; mv shots/std-demo-done.png shots/std-before-upgrade.png; rm shots/std-demo-*; mv keep/* shots/
+venv/bin/python looks/standard.py before
 before=$(sha256sum "$XDG_CONFIG_HOME"/dutchman-print/config.toml)
-dutchman-print-app --quit; wait
+dutchman-print-app --quit; sleep 3
 sudo apt-get install -yq --allow-downgrades --reinstall "./$(ls get/*.deb)"
 [ "$(sha256sum "$XDG_CONFIG_HOME"/dutchman-print/config.toml)" = "$before" ] && echo "settings file unchanged"
 xvfb-run -a dutchman-print-app & wait_up
 venv/bin/python looks/standard.py upgraded
+kill $stand || true
 # The menu of a real desktop, with the package installed.
 sudo apt-get install -yq xfce4-appfinder xfwm4 imagemagick dbus-x11 adwaita-icon-theme >/dev/null
 xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- bash -c 'xfwm4 & sleep 2; xfce4-appfinder & sleep 8; import -window root shots/std-menu.png; kill %1 %2' || echo "menu picture failed"

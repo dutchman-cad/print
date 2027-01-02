@@ -32,6 +32,8 @@ class Stand(BaseHTTPRequestHandler):
 
 stand = ThreadingHTTPServer(("127.0.0.1", 5055), Stand)
 threading.Thread(target=stand.serve_forever, daemon=True).start()
+if sys.argv[1:] == ["stand"]:  # only the stand-in printer
+    threading.Event().wait()
 options = webdriver.ChromeOptions()
 for a in ("--headless=new", "--no-sandbox", "--window-size=1280,800"): options.add_argument(a)
 browser = webdriver.Chrome(options=options)

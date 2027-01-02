@@ -44,6 +44,14 @@ elif step == "error":
     time.sleep(40)
     for lang, b in pages.items():
         b.save_screenshot(f"shots/std-error-{lang}.png"); print(lang, b.find_element(By.ID, "notice").text, "| buttons:", [x.text for x in b.find_elements(By.TAG_NAME, "button") if x.is_displayed()]); b.quit()
+elif step == "before":  # the earlier build saves a printer of one's own, as its form does
+    import json, urllib.request
+    def ask(path, body=None):
+        q = urllib.request.Request("http://127.0.0.1:8730" + path, json.dumps(body).encode() if body is not None else None, {"Content-Type": "application/json", "X-Dutchman-Print-App": "quit", "Origin": "http://127.0.0.1:8730"})
+        return json.load(urllib.request.urlopen(q, timeout=20))
+    ask("/app/printers/save", {"revision": ask("/app/printers")["revision"], "kind": "octoprint", "name": "Workshop", "address": "http://127.0.0.1:5055", "api_key": "stand-in-key", "remove_simulated": True})
+    print(ask("/app/printers/restart", {})); time.sleep(12)
+    b = start("en"); b.save_screenshot("shots/std-before-upgrade.png"); print(b.find_element(By.TAG_NAME, "body").text[:700]); b.quit()
 elif step == "upgraded":
     b = start("en"); b.save_screenshot("shots/std-upgraded.png"); text = b.find_element(By.TAG_NAME, "body").text; b.quit()
-    print("history kept:", "demo" in text.lower()); print(text[:900])
+    print("own printer kept:", "Workshop" in text and "Try it out" not in text); print(text[:900])
