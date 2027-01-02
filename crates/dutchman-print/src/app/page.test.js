@@ -5,6 +5,7 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 const script = fs.readFileSync(path.join(__dirname, "../farm_page/app.js"), "utf8");
+const words = fs.readFileSync(path.join(__dirname, "../farm_page/words.js"), "utf8");
 
 function page(reply) {
   const nodes = new Map();
@@ -30,7 +31,7 @@ function page(reply) {
       append(...elements) { this.elements = elements; },
     },
   };
-  vm.runInNewContext(script, {
+  vm.runInNewContext(`${words}\n${script}`, {
     document,
     fetch: async (url, options) => {
       requests.push({ url, options });
@@ -123,23 +124,39 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const test = require('node:test');
 const script = fs.readFileSync(require('node:path').join(__dirname, '../farm_page/printer.js'), 'utf8');
+const printerWords = fs.readFileSync(require('node:path').join(__dirname, '../farm_page/words.js'), 'utf8');
 const inputsOf = (node) => (node.children || []).flatMap(item => [item, ...inputsOf(item)]);
-function printerPage(reply = {}) {
-  const nodes = new Map(), requests = [];
+function printerPage(reply = {}, { languages = ['en'], answers = {}, places = [] } = {}) {
+  const nodes = new Map(), requests = [], reloads = [];
   function element() {
     return { value: '', type: '', hidden: false, children: [], listeners: {},
-      addEventListener(name, run) { this.listeners[name] = run; },
+      addEventListener(name, run) {
+        const before = this.listeners[name];
+        this.listeners[name] = before ? () => { before(); return run(); } : run;
+      },
       append(...items) { this.children.push(...items); for (const item of items) if (item.id) nodes.set(item.id, item); },
-      replaceChildren() { this.children = []; }, setAttribute() {}, focus() { this.focused = true; },
+      replaceChildren() { this.children = []; }, focus() { this.focused = true; }, remove() { this.removed = true; },
+      attributes: {}, setAttribute(name, value) { this.attributes[name] = value; }, scrollIntoView() { this.seen = true; },
+      get childElementCount() { return this.children.length; }, dataset: {},
     };
   }
   function node(id) { if (!nodes.has(id)) nodes.set(id, element()); return nodes.get(id); }
-  vm.runInNewContext(script, {
-    document: { getElementById: node, createElement: element },
-    fetch: async (url, options) => { requests.push({ url, options }); return { ok: true, json: async () => ({ revision: 'abc', simulated: true, can_remove_simulated: false, printers: [], ...reply }) }; },
-    AbortSignal: { timeout() {} }, setTimeout, location: { reload() {} },
+  const own = places.map(id => Object.assign(element(), { dataset: { printer: id } }));
+  vm.runInNewContext(`${printerWords}\n${script}`, {
+    document: {
+      getElementById: node, createElement: element, querySelectorAll: () => own, addEventListener() {},
+      documentElement: { childNodes: [] },
+    },
+    navigator: { languages },
+    fetch: async (url, options) => {
+      requests.push({ url, options });
+      const answer = answers[url.split('/').pop()];
+      if (answer?.error) return { ok: false, json: async () => answer };
+      return { ok: true, json: async () => ({ revision: 'abc', simulated: true, can_remove_simulated: false, printers: [], ...reply, ...(options.method === 'POST' ? answer : {}) }) };
+    },
+    AbortSignal: { timeout() {} }, setTimeout: run => setImmediate(run), location: { reload() { reloads.push(1); } },
   });
-  return { node, nodes, requests };
+  return { node, nodes, requests, own, reloads };
 }
 test('opening reads only local metadata and never discovers or checks', async () => {
   const view = printerPage(); await Promise.resolve();
@@ -168,7 +185,9 @@ test('a finished demo makes room by default, and only real printers are offered'
   assert.equal(get('remove_simulated').checked, true);
   assert.equal(get('remove_simulated').disabled, false);
   assert.equal(get('kind').children.some(option => option.value === 'simulated'), false);
-  assert.equal(get('nozzle_diameter').step, 'any');
+  // A number field would drop a comma without a word.
+  assert.equal(get('nozzle_diameter').type, 'text');
+  assert.equal(get('nozzle_diameter').inputMode, 'decimal');
 });
 test('saving is the main button and comes first; address help fits the kind', async () => {
   const view = printerPage();
@@ -195,6 +214,109 @@ test('the section opens on a click, or by itself for news about a saved printer'
   news.node('printer-setup').hidden = true;
   await new Promise(setImmediate);
   assert.equal(news.node('printer-setup').hidden, false);
+});
+const byName = (view, name) => inputsOf(view.node('printer-fields')).find(item => item.name === name);
+const press = async (root, label) => {
+  const found = inputsOf(root).find(item => item.textContent === label);
+  await found.listeners.click();
+  return found;
+};
+const posted = (view, path) => view.requests.filter(r => r.url === path && r.options.method === 'POST').map(r => JSON.parse(r.options.body));
+const MINI = { id: 'mini', name: 'Workshop <b>', kind: 'prusalink', address: 'http://192.0.2.5', username: null, nozzle_diameter: 0.4, saved: ['api_key'] };
+
+test('a nozzle with a comma is the same size, and an unclear one is refused at its field', async () => {
+  for (const languages of [['en'], ['de-DE']]) {
+    for (const [typed, sent] of [['0,4', 0.4], ['0.4', 0.4], [' 1 ', 1], ['0.25', 0.25]]) {
+      const view = printerPage({ saved: false }, { languages });
+      await view.node('printer-manual').listeners.click();
+      byName(view, 'nozzle_diameter').value = typed;
+      await press(view.node('printer-fields'), languages[0] === 'en' ? 'Save printer' : 'Drucker speichern');
+      assert.equal(posted(view, '/app/printers/save')[0].nozzle_diameter, sent, typed);
+    }
+  }
+  for (const typed of ['0,4,1', '1.000,5', '0 4', 'x', '-4', '.4', '4e1']) {
+    const view = printerPage();
+    await view.node('printer-manual').listeners.click();
+    const size = byName(view, 'nozzle_diameter');
+    size.value = typed; size.focused = false;
+    await press(view.node('printer-fields'), 'Save printer');
+    assert.deepEqual(posted(view, '/app/printers/save'), [], typed);
+    assert.equal(size.attributes['aria-invalid'], 'true');
+    assert.match(view.node('printer-nozzle_diameter-problem').textContent, /^Enter the size of the installed nozzle/);
+  }
+});
+test('a problem is shown at its field, which gets the focus, until it is changed', async () => {
+  const error = 'Name: Another printer already has this name. Choose another one.';
+  const view = printerPage({}, { answers: { save: { error } } });
+  await view.node('printer-manual').listeners.click();
+  const name = byName(view, 'name'); name.focused = false;
+  await press(view.node('printer-fields'), 'Save printer');
+  const problem = view.node('printer-name-problem');
+  assert.equal(problem.textContent, 'Another printer already has this name. Choose another one.');
+  assert.equal(problem.hidden, false);
+  assert.ok(name.focused && name.seen);
+  assert.equal(name.attributes['aria-invalid'], 'true');
+  assert.equal(name.attributes['aria-describedby'], 'printer-name-problem printer-name-help');
+  assert.equal(view.node('printer-result').textContent, 'Look at the marked field.');
+  name.listeners.input();
+  assert.equal(problem.hidden, true);
+  assert.equal(name.attributes['aria-invalid'], 'false');
+  // Opening the form again starts without the old message.
+  await view.node('printer-manual').listeners.click();
+  assert.equal(view.node('printer-result').textContent, '');
+});
+test('the form and the messages of the service are German in a German browser', async () => {
+  const message = 'Address: Nothing answered at http://192.0.2.5. Check that the printer is on, that it is in the same network as this computer, and that the address is right.';
+  const view = printerPage({}, { languages: ['de-AT', 'en'], answers: { check: { message, checked: false } } });
+  await view.node('printer-manual').listeners.click();
+  await press(view.node('printer-fields'), 'Verbindung prüfen');
+  assert.match(view.node('printer-address-problem').textContent, /^Unter http:\/\/192\.0\.2\.5 hat nichts geantwortet\./);
+  assert.equal(view.node('printer-result').textContent, 'Bitte das markierte Feld ansehen.');
+});
+test('a saved printer is changed in the form, without its key and with its kind fixed', async () => {
+  const view = printerPage({ simulated: false, printers: [MINI] }, { places: ['mini', 'other'], answers: { save: { saved: false, message: 'Nothing was changed.' } } });
+  await new Promise(setImmediate);
+  const [own, other] = view.own;
+  assert.equal(other.children.length, 0);
+  const change = await press(own, 'Change');
+  assert.equal(change.attributes['aria-label'], 'Change Workshop <b>');
+  assert.equal(view.node('add-printer').textContent, 'Change Workshop <b>');
+  assert.equal(byName(view, 'kind').disabled, true);
+  assert.equal(byName(view, 'name').value, 'Workshop <b>');
+  assert.equal(byName(view, 'address').value, 'http://192.0.2.5');
+  assert.equal(byName(view, 'nozzle_diameter').value, '0.4');
+  assert.equal(byName(view, 'api_key').value, '');
+  assert.match(view.node('printer-api_key-help').textContent, /^Saved\. Leave empty to keep it\./);
+  assert.doesNotMatch(view.node('printer-password-help').textContent, /^Saved/);
+  await press(view.node('printer-fields'), 'Save printer');
+  const [sent] = posted(view, '/app/printers/save');
+  assert.equal(sent.id, 'mini');
+  assert.equal(sent.api_key, '');
+  // Nothing was written, so nothing starts again.
+  assert.deepEqual(posted(view, '/app/printers/restart'), []);
+  // A new printer afterwards carries no id.
+  await view.node('printer-manual').listeners.click();
+  await press(view.node('printer-fields'), 'Save printer');
+  assert.equal('id' in posted(view, '/app/printers/save')[1], false);
+});
+test('removing asks first and names the printer, and a refusal is said on its card', async () => {
+  const error = 'This printer is printing. Wait until the print has ended, then try again.';
+  const view = printerPage({ simulated: false, printers: [MINI] }, { places: ['mini'], answers: { remove: { error } } });
+  await new Promise(setImmediate);
+  const [own] = view.own;
+  const question = own.children.find(item => inputsOf(item).some(child => child.textContent === 'Yes, remove'));
+  assert.equal(question.hidden, true);
+  await press(own, 'Remove');
+  assert.equal(question.hidden, false);
+  assert.match(question.children[0].textContent, /^Remove Workshop <b>\? /);
+  assert.deepEqual(posted(view, '/app/printers/remove'), []);
+  await press(own, 'Keep');
+  assert.equal(question.hidden, true);
+  await press(own, 'Remove');
+  await press(own, 'Yes, remove');
+  assert.deepEqual(posted(view, '/app/printers/remove'), [{ id: 'mini', revision: 'abc' }]);
+  assert.deepEqual(posted(view, '/app/printers/restart'), []);
+  assert.ok(inputsOf(own).some(item => item.textContent === error && !item.hidden));
 });
 test('discovery is an explicit protected same-origin POST', async () => {
   const view = printerPage();

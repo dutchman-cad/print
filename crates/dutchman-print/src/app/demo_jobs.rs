@@ -1,7 +1,8 @@
 //! Sets the demo's finished jobs aside when a real printer takes its place.
 //!
 //! Real printers cannot load simulated jobs. The files are moved, never deleted, and only while
-//! this process holds the service lock and no service is running.
+//! this process holds the service lock and no service is running. The same happens the other way
+//! round, when the last real printer is removed and the simulated one comes back.
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
@@ -28,7 +29,7 @@ impl Aside {
             left |= std::fs::rename(&to, &from).is_err();
         }
         if left {
-            return Err("Some simulated jobs could not be put back. They are in a simulated-jobs folder in the data folder.".into());
+            return Err("Some finished jobs could not be put back. They are in a simulated-jobs or printer-jobs folder in the data folder.".into());
         }
         Ok(())
     }
@@ -84,19 +85,66 @@ fn history_simulated(data: &Path) -> bool {
     })
 }
 
+/// True only when every saved job is a real printer's and has ended. One that may still be
+/// running is never put away, so the simulated printer cannot start over it.
+fn all_real_and_ended(data: &Path) -> bool {
+    let Some(bytes) = read(&data.join("jobs.json"), MAX_STATE) else {
+        return false;
+    };
+    let Ok(jobs) =
+        serde_json::from_slice::<std::collections::BTreeMap<String, serde_json::Value>>(&bytes)
+    else {
+        return false;
+    };
+    !jobs.is_empty()
+        && jobs.values().all(|job| {
+            let state = job.pointer("/job/state").and_then(|state| state.as_str());
+            job.get("digest").is_some()
+                && job.get("elapsed").is_none()
+                && matches!(state, Some("done" | "ended" | "cancelled" | "failed"))
+        })
+}
+
 /// Moves the demo's jobs into a folder of their own. `None` when there are none.
 pub(super) fn set_aside(data: &Path) -> Result<Option<Aside>, String> {
     if !all_simulated(data) {
         return Ok(None);
     }
+    let history = history_simulated(data);
+    let files = FILES
+        .iter()
+        .filter(|name| history || !HISTORY.contains(name))
+        .copied();
+    move_aside(data, "simulated-jobs", files).map(Some)
+}
+
+/// Moves the ended jobs of removed real printers, which the simulated printer cannot load.
+/// History and the bed checks stay. `None` when there are none.
+pub(super) fn set_real_aside(data: &Path) -> Result<Option<Aside>, String> {
+    if !all_real_and_ended(data) {
+        return Ok(None);
+    }
+    move_aside(
+        data,
+        "printer-jobs",
+        ["saved.json", "queue.json", "jobs.json"].into_iter(),
+    )
+    .map(Some)
+}
+
+fn move_aside(
+    data: &Path,
+    kind: &str,
+    files: impl Iterator<Item = &'static str>,
+) -> Result<Aside, String> {
     let failed = || {
-        format!("Cannot set the simulated jobs in {} aside. Check the folder's permissions and free space, then try again.", data.display())
+        format!("Cannot set the finished jobs in {} aside. Check the folder's permissions and free space, then try again.", data.display())
     };
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |time| time.as_secs());
     let folder = (0..100)
-        .map(|count| data.join(format!("simulated-jobs-{stamp}-{count}")))
+        .map(|count| data.join(format!("{kind}-{stamp}-{count}")))
         .find(|folder| folder.symlink_metadata().is_err())
         .ok_or_else(failed)?;
     super::files::private_dir(&folder)?;
@@ -117,13 +165,7 @@ pub(super) fn set_aside(data: &Path) -> Result<Option<Aside>, String> {
             names.push(entry.file_name());
         }
     }
-    let history = history_simulated(data);
-    names.extend(
-        FILES
-            .iter()
-            .filter(|name| history || !HISTORY.contains(name))
-            .map(Into::into),
-    );
+    names.extend(files.map(Into::into));
     let mut moved = Aside(Vec::new());
     for name in names {
         let (from, to) = (data.join(&name), folder.join(&name));
@@ -136,7 +178,7 @@ pub(super) fn set_aside(data: &Path) -> Result<Option<Aside>, String> {
             }
         }
     }
-    Ok(Some(moved))
+    Ok(moved)
 }
 
 #[cfg(test)]
@@ -174,6 +216,40 @@ mod tests {
             SIMULATED
         );
         assert!(job.exists() && data.join("saved.json").exists());
+    }
+
+    #[test]
+    fn a_removed_printers_ended_jobs_move_and_its_history_stays() {
+        for (state, moves) in [
+            ("done", true),
+            ("ended", true),
+            ("ready", false),
+            ("printing", false),
+            ("surprise", false),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let data = root.path();
+            let jobs = format!(r#"{{"a":{{"job":{{"state":"{state}"}},"digest":"d"}}}}"#);
+            std::fs::write(data.join("jobs.json"), &jobs).unwrap();
+            for name in ["saved.json", "history.jsonl", "safety.json"] {
+                std::fs::write(data.join(name), name).unwrap();
+            }
+            let aside = set_real_aside(data).unwrap();
+            assert_eq!(aside.is_some(), moves, "{state}");
+            assert_eq!(data.join("jobs.json").exists(), !moves, "{state}");
+            assert_eq!(data.join("saved.json").exists(), !moves, "{state}");
+            assert!(data.join("history.jsonl").exists() && data.join("safety.json").exists());
+            if let Some(aside) = aside {
+                aside.put_back().unwrap();
+            }
+            assert_eq!(
+                std::fs::read_to_string(data.join("jobs.json")).unwrap(),
+                jobs
+            );
+        }
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("jobs.json"), SIMULATED).unwrap();
+        assert!(set_real_aside(root.path()).unwrap().is_none());
     }
 
     #[test]
