@@ -19,11 +19,13 @@ use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
 const HTML: &str = include_str!("../src/farm_page/farm.html");
+const WORDS: &str = include_str!("../src/farm_page/words.js");
 const SCRIPT: &str = include_str!("../src/farm_page/farm.js");
 const STYLE: &str = include_str!("../src/farm_page/farm.css");
-const FILES: [(&str, &str, &str); 4] = [
+const FILES: [(&str, &str, &str); 5] = [
     ("/", "text/html; charset=utf-8", HTML),
     ("/farm", "text/html; charset=utf-8", HTML),
+    ("/words.js", "text/javascript; charset=utf-8", WORDS),
     ("/farm.js", "text/javascript; charset=utf-8", SCRIPT),
     ("/farm.css", "text/css; charset=utf-8", STYLE),
 ];
@@ -253,6 +255,7 @@ fn the_files_only_read_and_load_nothing_from_elsewhere() {
         "/dispatch",
     ] {
         assert!(!SCRIPT.contains(forbidden), "farm.js uses {forbidden}");
+        assert!(!WORDS.contains(forbidden), "words.js uses {forbidden}");
     }
     for forbidden in [
         "<form",
@@ -270,7 +273,9 @@ fn the_files_only_read_and_load_nothing_from_elsewhere() {
     for rest in HTML.split(" on").skip(1) {
         assert!(!rest.split([' ', '>']).next().unwrap().contains('='));
     }
-    assert_eq!(HTML.matches("<script").count(), 1);
+    assert!(!WORDS.contains("fetch"));
+    assert_eq!(HTML.matches("<script").count(), 2);
+    assert!(HTML.contains("<script src=\"words.js\" defer></script>"));
     assert!(HTML.contains("<script src=\"farm.js\" defer></script>"));
     for (name, text) in [("html", HTML), ("js", SCRIPT), ("css", STYLE)] {
         for outside in ["http:", "https:", "url(", "@import", "\"//", "'//"] {
@@ -502,8 +507,9 @@ fn serve_follows_the_config_switch() {
 /// Runs the script's own tests where Node.js is installed, as on the CI machines.
 #[test]
 fn script_tests_pass_in_node() {
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/farm_page.test.js");
-    match Command::new("node").arg("--test").arg(&file).output() {
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let files = ["farm_page.test.js", "farm_words.test.js"].map(|file| tests.join(file));
+    match Command::new("node").arg("--test").args(files).output() {
         Ok(output) => assert!(
             output.status.success(),
             "{}{}",

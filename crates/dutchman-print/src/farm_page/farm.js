@@ -1,7 +1,11 @@
 "use strict";
 // The farm page reads the job API and shows it. Every request goes through read(), which can
 // only GET: this file must never send a change. Names from printers, files, and people are put
-// on the page as text, never as markup.
+// on the page as text, never as markup. Every sentence goes through say() or pieces(), which
+// know the German words.
+
+const { say, pieces, service, isGerman, locale: pageLocale } =
+  typeof Words === "undefined" ? require("./words.js") : Words;
 
 const PRINTING_MS = 5000;
 const QUIET_MS = 30000;
@@ -22,6 +26,16 @@ const STATES = new Map([
   ["error", "Error"],
   ["offline", "Offline"],
 ]);
+/** The same states in a count or a sentence. */
+const COUNTS = new Map([
+  ["idle", "{0} idle"],
+  ["printing", "{0} printing"],
+  ["paused", "{0} paused"],
+  ["attention", "{0} needs attention"],
+  ["busy", "{0} busy"],
+  ["error", "{0} error"],
+  ["offline", "{0} offline"],
+]);
 const OUTCOMES = new Map([
   ["done", "Done"],
   ["cancelled", "Cancelled"],
@@ -35,10 +49,10 @@ const OUTCOMES = new Map([
 /* Pure functions: no page, no network, no clock of their own. */
 
 function stateWords(state) {
-  return STATES.get(state) || "Unknown state";
+  return say(STATES.get(state) || "Unknown state");
 }
 function outcomeWords(outcome) {
-  return OUTCOMES.get(outcome) || "Unknown outcome";
+  return say(OUTCOMES.get(outcome) || "Unknown outcome");
 }
 function listOf(value) {
   return Array.isArray(value)
@@ -74,15 +88,15 @@ const KINDS = {
 };
 function duration(seconds) {
   if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) return null;
-  if (seconds < 60) return "under 1 min";
+  if (seconds < 60) return say("under 1 min");
   const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `${minutes} min`;
+  if (minutes < 60) return say("{0} min", minutes);
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} h ${minutes % 60} min`;
-  return `${Math.floor(hours / 24)} d ${hours % 24} h`;
+  if (hours < 24) return say("{0} h {1} min", hours, minutes % 60);
+  return say("{0} d {1} h", Math.floor(hours / 24), hours % 24);
 }
 /** Local time, with the day when it is not today. */
-function clock(at, now, locale) {
+function clock(at, now, locale = pageLocale()) {
   const date = new Date(at);
   if (Number.isNaN(date.getTime())) return null;
   const time = date.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
@@ -91,8 +105,8 @@ function clock(at, now, locale) {
   // Rounded, because a day with a clock change is not 24 hours long.
   const days = Math.round((midnight(date) - midnight(today)) / 86400000);
   if (days === 0) return time;
-  if (days === 1) return `tomorrow ${time}`;
-  if (days === -1) return `yesterday ${time}`;
+  if (days === 1) return say("tomorrow {0}", time);
+  if (days === -1) return say("yesterday {0}", time);
   const options = { weekday: "short", day: "numeric", month: "short" };
   if (date.getFullYear() !== today.getFullYear()) options.year = "numeric";
   return `${date.toLocaleDateString(locale, options)}, ${time}`;
@@ -102,15 +116,15 @@ function timeLeft(printer, readAt, locale) {
   const seconds = printer.seconds_left;
   const left = isLive(printer) ? duration(seconds) : null;
   if (left === null || seconds > LONGEST_SECONDS) return "";
-  if (printer.state === "paused") return `${left} left once it resumes`;
-  return `${left} left, done about ${clock(readAt + seconds * 1000, readAt, locale)}`;
+  if (printer.state === "paused") return say("{0} left once it resumes", left);
+  return say("{0} left, done about {1}", left, clock(readAt + seconds * 1000, readAt, locale));
 }
 function temperatures(printer) {
   const degrees = (value) =>
     typeof value === "number" && Number.isFinite(value) ? `${Math.round(value)} °C` : null;
   const nozzle = degrees(printer.nozzle_temperature);
   const bed = degrees(printer.bed_temperature);
-  return [nozzle && `Nozzle ${nozzle}`, bed && `Bed ${bed}`].filter(Boolean).join(", ");
+  return [nozzle && say("Nozzle {0}", nozzle), bed && say("Bed {0}", bed)].filter(Boolean).join(", ");
 }
 /** A bed only matters to a person once the printer is not working on it. */
 function needsClearing(printer) {
@@ -122,15 +136,19 @@ function needsClearing(printer) {
     printer.controls.includes("clear")
   );
 }
-function clearingWords(printer) {
+function clearingWords(printer, app) {
   if (!needsClearing(printer)) return "";
   const reason = text(printer.needs_clearing_reason);
-  return `Needs a bed check. ${reason || "Check the bed, then confirm it is clear."}`;
+  const where = app
+    ? say(" You are asked for this when you start a print, in SolidCraft or with dutchman-print in a terminal.")
+    : "";
+  return say("Needs a bed check. {0}", service(reason || "Check the bed, then confirm it is clear.")) + where;
 }
 /** The printer's own words, unless they only repeat the state. */
 function detailWords(printer) {
   const detail = text(printer.detail).trim();
-  return detail.toLowerCase() === stateWords(printer.state).toLowerCase() ? "" : detail;
+  const state = STATES.get(printer.state) || "";
+  return detail.toLowerCase() === state.toLowerCase() ? "" : service(detail);
 }
 /** Printers that wait for a person come first; the rest keep the order of the config. */
 function printerOrder(printers) {
@@ -142,26 +160,33 @@ function printerOrder(printers) {
 }
 function summary(printers) {
   if (printers.length === 0) {
-    return "No printers are set up. Add one with dutchman-print init --add, then restart the service.";
+    return say("No printers are set up. Add one with dutchman-print init --add, then restart the service.");
   }
   const counts = [];
-  for (const [state, words] of STATES) {
+  for (const [state, words] of COUNTS) {
     // A printer whose bed needs a check cannot start yet, so it is not counted as idle.
     const count = printers.filter((printer) => printer.state === state && !needsClearing(printer)).length;
-    if (count > 0) counts.push(`${count} ${words.toLowerCase()}`);
+    if (count > 0) counts.push(say(words, count));
   }
   const unknown = printers.filter((printer) => !STATES.has(printer.state) && !needsClearing(printer)).length;
-  if (unknown > 0) counts.push(`${unknown} unknown`);
+  if (unknown > 0) counts.push(say("{0} unknown", unknown));
   const checks = printers.filter(needsClearing).length;
-  if (checks > 0) counts.push(`${checks} ${checks === 1 ? "needs" : "need"} a bed check`);
-  const total = `${printers.length} ${printers.length === 1 ? "printer" : "printers"}`;
-  return `${total}: ${counts.join(", ")}.`;
+  if (checks > 0) counts.push(say(checks === 1 ? "{0} needs a bed check" : "{0} need a bed check", checks));
+  const total = printers.length === 1 ? "{0} printer: {1}." : "{0} printers: {1}.";
+  return say(total, printers.length, counts.join(", "));
 }
 function refreshDelay(printers) {
   return printers.some((printer) => printer.state === "printing") ? PRINTING_MS : QUIET_MS;
 }
 function lookupId(entry) {
   return typeof entry.prepared === "string" ? entry.prepared : text(entry.job);
+}
+/** A name as it was given. Only the names that Print itself gave have words of their own. */
+function ownName(value) {
+  if (value === "Try it out (simulated)") return say("Try it out (simulated)");
+  if (value === "Demo print") return say("Demo print");
+  if (value === "Simulated printer") return say("Simulated printer");
+  return text(value);
 }
 /**
  * What a queue entry waits for, as pieces: strings are this page's words, { name } is a name
@@ -171,17 +196,16 @@ function waiting(entry, printers, job) {
   const bound = typeof entry.prepared === "string" && job ? job.printer : null;
   const wanted = bound || (entry.target === "any" ? null : entry.target);
   const printer = printers.find((candidate) => candidate.id === wanted);
-  const name = { name: text(printer ? printer.name : wanted) };
+  const name = { name: ownName(printer ? printer.name : wanted) };
   if (entry.attempted === true) {
     return wanted
-      ? ["Start may already have been sent to ", name, ". Check that printer. It is not sent again."]
-      : ["Start may already have been sent. Check the printers. It is not sent again."];
+      ? pieces("Start may already have been sent to {0}. Check that printer. It is not sent again.", name)
+      : pieces("Start may already have been sent. Check the printers. It is not sent again.");
   }
   if (!wanted) {
     const kind = text(entry.kind);
-    const maker = kind ? [{ name: KINDS[kind] || kind }, " "] : [];
-    const filters = [];
-    if (text(entry.profile)) filters.push(" with profile ", { name: text(entry.profile) });
+    const maker = { name: KINDS[kind] || kind };
+    const profile = text(entry.profile);
     const free = printers.some(
       (candidate) =>
         candidate.state === "idle" &&
@@ -190,47 +214,59 @@ function waiting(entry, printers, job) {
         candidate.controls.includes("start"),
     );
     return [
-      "Waits for any compatible ",
-      ...maker,
-      "printer",
-      ...filters,
-      free ? ", and for a person to confirm the start." : ". None is idle with a cleared bed.",
+      ...(kind
+        ? pieces("Waits for any compatible {0} printer", maker)
+        : pieces("Waits for any compatible printer")),
+      ...(profile ? pieces(" with profile {0}", { name: profile }) : []),
+      say(free ? ", and for a person to confirm the start." : ". None is idle with a cleared bed."),
     ];
   }
-  if (!printer) return ["Waits for ", name, ", which is not in the config."];
+  if (!printer) return pieces("Waits for {0}, which is not in the config.", name);
   if (isLive(printer)) {
     const left = duration(printer.seconds_left);
-    const doing = printer.state === "paused" ? "is paused" : "is printing";
-    return ["Waits for ", name, `, which ${doing}${left ? ` with ${left} left` : ""}.`];
+    if (printer.state === "paused") {
+      return left
+        ? pieces("Waits for {0}, which is paused with {1} left.", name, left)
+        : pieces("Waits for {0}, which is paused.", name);
+    }
+    return left
+      ? pieces("Waits for {0}, which is printing with {1} left.", name, left)
+      : pieces("Waits for {0}, which is printing.", name);
   }
   if (printer.state === "idle") {
     return needsClearing(printer)
-      ? ["Waits for ", name, ", which needs a bed check."]
-      : ["Waits for a person to confirm the start on ", name, "."];
+      ? pieces("Waits for {0}, which needs a bed check.", name)
+      : pieces("Waits for a person to confirm the start on {0}.", name);
   }
-  return ["Waits for ", name, `. Its state is: ${stateWords(printer.state).toLowerCase()}.`];
+  const state = stateWords(printer.state);
+  return pieces("Waits for {0}. Its state is: {1}.", name, isGerman() ? state : state.toLowerCase());
 }
 function queueRow(entry, printers, job) {
   const known = job && text(job.name);
   const row = [
-    { part: "main", pieces: [known ? { name: known } : "Job without a known name"] },
+    { part: "main", pieces: [known ? { name: known } : say("Job without a known name")] },
     { part: "wait", pieces: waiting(entry, printers, job) },
   ];
   if (text(entry.reason)) {
-    row.push({ part: "quiet", pieces: ["Last answer: ", { name: text(entry.reason) }] });
+    row.push({ part: "quiet", pieces: pieces("Last answer: {0}", { name: service(text(entry.reason)) }) });
   }
   return row;
 }
 function queueSummary(entries) {
-  if (entries.length === 0) return "The queue is empty.";
-  const count = `${entries.length} ${entries.length === 1 ? "job waits" : "jobs wait"}, first in line on top.`;
-  const more = entries.length > QUEUE_SHOWN ? ` The first ${QUEUE_SHOWN} are shown.` : "";
-  return `${count} Nothing starts until a person confirms it.${more}`;
+  if (entries.length === 0) return say("The queue is empty.");
+  const count =
+    entries.length === 1
+      ? say("1 job waits, first in line on top.")
+      : say("{0} jobs wait, first in line on top.", entries.length);
+  const more = entries.length > QUEUE_SHOWN ? say(" The first {0} are shown.", QUEUE_SHOWN) : "";
+  return say("{0} Nothing starts until a person confirms it.{1}", count, more);
 }
 function historyRow(record, printers, now, locale) {
   const printer = printers.find((candidate) => candidate.id === record.printer);
-  const file = text(record.job_name) || text(record.file_name);
-  const words = outcomeWords(record.outcome);
+  const file = ownName(record.job_name) || text(record.file_name);
+  // Nobody looks at a simulated bed: the demo print takes this step by itself.
+  const simulatedBed = record.outcome === "bed_clear" && record.printer_kind === "simulated";
+  const words = simulatedBed ? say("Bed check skipped, because the bed is simulated") : outcomeWords(record.outcome);
   const ended = typeof record.ended_at === "string" ? clock(Date.parse(record.ended_at), now, locale) : null;
   const took = duration(record.duration_seconds);
   return [
@@ -238,8 +274,9 @@ function historyRow(record, printers, now, locale) {
     {
       part: "quiet",
       pieces: [
-        { name: text(printer ? printer.name : record.printer) },
-        `, ${ended || "time not known"}${took ? `, took ${took}` : ""}`,
+        { name: ownName(printer ? printer.name : record.printer) },
+        ", " + (ended || say("time not known")),
+        took ? say(", took {0}", took) : "",
       ],
     },
   ];
@@ -250,19 +287,21 @@ function historyRow(record, printers, now, locale) {
  */
 function staleWords(problem, readAt, now, locale) {
   if (!problem) return "";
-  if (!readAt) return `${problem} This page keeps trying.`;
-  return `${problem} What you see is old: it is from ${clock(readAt, now, locale)}. This page keeps trying.`;
+  if (!readAt) return say("{0} This page keeps trying.", problem);
+  return say("{0} What you see is old: it is from {1}. This page keeps trying.", problem, clock(readAt, now, locale));
 }
 function readWords(readAt, problem, now, locale) {
-  const age = problem ? `, ${duration(Math.max(0, (now - readAt) / 1000))} ago` : "";
-  return `Read ${clock(readAt, now, locale)}${age}.`;
+  const time = clock(readAt, now, locale);
+  return problem
+    ? say("Read {0}, {1} ago.", time, duration(Math.max(0, (now - readAt) / 1000)))
+    : say("Read {0}.", time);
 }
 function problemWords(status, body) {
-  if (status === 401) return "The service asks for its password again. Reload this page to sign in.";
+  if (status === 401) return say("The service asks for its password again. Reload this page to sign in.");
   const message = body !== null && typeof body === "object" ? text(body.error) : "";
   return message
-    ? `The service answered with a problem: ${message}`
-    : `The service answered with an unexpected reply (${status}).`;
+    ? say("The service answered with a problem: {0}", service(message))
+    : say("The service answered with an unexpected reply ({0}).", status);
 }
 /** Changes whenever a printer starts, ends, or switches jobs, so the history is worth reading. */
 function activity(printers) {
@@ -298,6 +337,18 @@ function start(document, window) {
     again = reading;
     refresh();
   });
+  // Beside each notice that reading failed: it only reads again, at once. The page's own file
+  // has no buttons, so that none is there that cannot work.
+  const retries = ["notice", "queue-notice", "history-notice"].map((id) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "again";
+    button.hidden = true;
+    button.textContent = say("Try again");
+    button.addEventListener("click", refresh);
+    find(id).after(button);
+    return { notice: find(id), button };
+  });
   let historyTried = 0;
   let historyFor = "";
 
@@ -316,7 +367,12 @@ function start(document, window) {
           signal: abort.signal,
         });
       } catch {
-        return { status: 0, problem: "The service does not answer." };
+        return {
+          status: 0,
+          problem: app
+            ? say("Dutchman Print does not answer. If it was closed, open Dutchman Print again from this computer's apps.")
+            : say("The service does not answer."),
+        };
       }
       let body = null;
       try {
@@ -337,7 +393,7 @@ function start(document, window) {
     if (result.problem) {
       section.problem = result.problem;
     } else if (!Array.isArray(result.body)) {
-      section.problem = "The service sent something this page does not understand.";
+      section.problem = say("The service sent something this page does not understand.");
     } else {
       section.data = listOf(result.body);
       section.readAt = Date.now();
@@ -380,7 +436,7 @@ function start(document, window) {
   }
   function details(parent) {
     const box = make("details", "", parent);
-    make("summary", "", box).textContent = "Details";
+    make("summary", "", box).textContent = say("Details");
     return box;
   }
   function newCard(id) {
@@ -391,7 +447,7 @@ function start(document, window) {
     const progress = make("div", "progress", root);
     const bar = make("progress", "", progress);
     bar.max = 100;
-    bar.setAttribute("aria-label", "Progress");
+    bar.setAttribute("aria-label", say("Progress"));
     const card = {
       root,
       name,
@@ -400,12 +456,12 @@ function start(document, window) {
       bar,
       done: make("p", "", progress),
       left: make("p", "left", root),
-      file: field("file", "File: ", root),
+      file: field("file", say("File: "), root),
       clear: field("clear", "", root),
       detail: field("detail", "", root),
       temperature: make("p", "", root),
-      model: field("quiet", "Model: ", root),
-      id: field("quiet", "Id: ", app ? details(root) : root),
+      model: field("quiet", say("Model: "), root),
+      id: field("quiet", say("Id: "), app ? details(root) : root),
       image: make("img", "", root),
       job: "",
       live: "",
@@ -413,7 +469,12 @@ function start(document, window) {
       loading: false,
     };
     card.id(id);
-    card.image.alt = "Preview of the file being printed";
+    if (app) {
+      // printer.js puts Change and Remove here. This file cannot change anything.
+      const own = make("div", "own", root);
+      own.dataset.printer = id;
+    }
+    card.image.alt = say("Preview of the file being printed");
     card.image.hidden = true;
     card.image.addEventListener("load", () => {
       card.loading = false;
@@ -448,20 +509,20 @@ function start(document, window) {
   function drawCard(card, printer) {
     card.root.dataset.state = STATES.has(printer.state) ? printer.state : "unknown";
     card.root.dataset.check = needsClearing(printer) ? "needed" : "no";
-    put(card.name, text(printer.name) || text(printer.id));
+    put(card.name, ownName(printer.name) || text(printer.id));
     put(card.state, stateWords(printer.state));
     const done = isLive(printer) ? percent(printer.progress) : null;
     card.progress.hidden = done === null;
     if (done !== null) {
       card.bar.value = done;
-      put(card.done, `${done}% done`);
+      put(card.done, say("{0}% done", done));
     }
     put(card.left, timeLeft(printer, printers.readAt));
-    card.file(isLive(printer) ? text(printer.job_name) : "");
-    card.clear(clearingWords(printer));
+    card.file(isLive(printer) ? ownName(printer.job_name) : "");
+    card.clear(clearingWords(printer, app));
     card.detail(detailWords(printer));
     put(card.temperature, temperatures(printer));
-    card.model(text(printer.model));
+    card.model(ownName(printer.model));
     drawPreview(card, printer);
   }
   function drawPrinters() {
@@ -484,6 +545,7 @@ function start(document, window) {
       const here = list.children.item(place);
       if (here !== card.root) list.insertBefore(card.root, here);
     });
+    if (app) document.dispatchEvent(new Event("dutchman-print-cards"));
   }
   function drawRows(list, rows) {
     rows.forEach((row, place) => {
@@ -511,15 +573,21 @@ function start(document, window) {
     put(
       find("saving"),
       failed
-        ? `The service could not save its state (${clock(failed.last_save_failed_at * 1000, now)}). Check the free space and write access of its data folder.`
+        ? say(
+            "The service could not save its state ({0}). Check the free space and write access of its data folder.",
+            clock(failed.last_save_failed_at * 1000, now),
+          )
         : "",
     );
     if (printers.readAt) {
       put(find("summary"), summary(seen(printers.data)));
       put(find("updated"), readWords(printers.readAt, printers.problem, now));
       drawPrinters();
+      // Only in the app, and only while there is a print to stop.
+      const hint = app && document.getElementById("stop-hint");
+      if (hint) hint.hidden = !printers.data.some(isLive);
     } else {
-      put(find("summary"), printers.problem ? "The printers are not known yet." : "Reading the printers.");
+      put(find("summary"), say(printers.problem ? "The printers are not known yet." : "Reading the printers."));
     }
     // One sentence is enough when nothing answers at all.
     const same = (section) => section.problem === printers.problem;
@@ -532,18 +600,21 @@ function start(document, window) {
         queue.data.slice(0, QUEUE_SHOWN).map((entry) => queueRow(entry, printers.data, jobs.get(lookupId(entry)))),
       );
     } else {
-      put(find("queue-summary"), queue.problem || printers.problem ? "The queue is not known yet." : "Reading the queue.");
+      put(find("queue-summary"), say(queue.problem || printers.problem ? "The queue is not known yet." : "Reading the queue."));
     }
     put(find("history-notice"), same(history) ? "" : staleWords(history.problem, history.readAt, now));
     if (history.readAt) {
       const records = history.data.slice(0, HISTORY_SHOWN);
-      put(find("history-summary"), records.length ? "Newest first." : "Nothing has finished yet.");
+      put(find("history-summary"), say(records.length ? "Newest first." : "Nothing has finished yet."));
       drawRows(
         find("history-list"),
         records.map((record) => historyRow(record, printers.data, now)),
       );
     } else {
-      put(find("history-summary"), history.problem ? "The history is not known yet." : "Reading the history.");
+      put(find("history-summary"), say(history.problem ? "The history is not known yet." : "Reading the history."));
+    }
+    for (const { notice, button } of retries) {
+      if (button.hidden !== notice.hidden) button.hidden = notice.hidden;
     }
   }
 

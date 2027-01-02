@@ -17,6 +17,7 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `GET /healthz` | No body | 200, `{"service":"dutchman-print","api":1}` for Dutchman Print; optional `last_save_failed_at` (Unix seconds) after a failed state save. A service started as an [app](#app-quit) adds `app`, the random id from its data folder, and `version` |
 | `GET /` | No body | 200, the read-only [farm page](print.md#farm-page) of Dutchman Print as `text/html`; not part of the job API. 404 when turned off |
 | `GET /farm` | No body | The same page as `/` |
+| `GET /words.js` | No body | 200, the farm page's German words |
 | `GET /farm.js` | No body | 200, the farm page's script |
 | `GET /farm.css` | No body | 200, the farm page's style sheet |
 | `GET /icon.png` | No body | 200, the compiled Print mark as `image/png`; same page policy |
@@ -33,6 +34,7 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `POST /app/printers/check` | Printer form JSON; app proof header; at most 4,096 bytes | 200, one read-only status result; app mode only |
 | `POST /app/printers/certificate` | Bambu form JSON; app proof header; at most 4,096 bytes | 200, observed certificate SHA-256 and trust guidance; app mode only |
 | `POST /app/printers/save` | Printer form JSON with revision; app proof header; at most 4,096 bytes | 200, saved for restart; app mode only |
+| `POST /app/printers/remove` | `{"id": "...", "revision": "..."}`; app proof header; at most 4,096 bytes | 200, removed from the config with the next start; app mode only |
 | `POST /app/printers/restart` | Empty JSON object; app proof header | 200, orderly service restart requested; app mode only |
 | `GET /api/v1/history` | Optional `printer`, `outcome`, `since`, `limit`, and `format` (`json` or `csv`) query fields | 200, array of history records, newest first; `text/csv` with `format=csv` |
 | `GET /api/v1/history/summary` | Optional `printer` and `since` query fields | 200, per-printer and total job counts, rates, and print times |
@@ -164,7 +166,10 @@ The separate app-only script uses labeled fields and password inputs for secrets
 
 `GET /app/printers` returns `path` (the full config file path), `revision` (an opaque
 snapshot identifier), `simulated`, `can_remove_simulated`, `pending_restart`
-(booleans), and `message`. It returns no saved printer fields or credentials.
+(booleans), `message`, and `printers`: each real printer's `id`, `name`, `kind`, `address`,
+`username`, `cert_sha256`, `profile`, `slug`, and `nozzle_diameter` (null when not set), and
+`saved`, the names of its saved secrets among `api_key`, `password`, `serial`, and `access_code`.
+It never returns those secrets, a proxy, or an address that contains a login.
 The revision detects concurrent edits; saving also compares the actual file text
 and canonical target immediately before the private whole-file replacement.
 
@@ -180,9 +185,9 @@ Find uses the existing four-second `find` search without identification probes;
 its result contains `printers` (each with `name`, `kind`, and `address`) and `notes`.
 Check uses the backend's one-shot status read with a 15-second limit; its reply
 contains `message` and `checked` (true only after a status read that is not offline).
-It never returns backend diagnostics, addresses, serials,
-keys, passwords, or codes. Failed login guidance names the credential fields;
-connection guidance names the address and, for Bambu, serial and certificate.
+The message may repeat the submitted address. It never returns backend diagnostics, serials,
+keys, passwords, or codes. A message about one field begins with the field's name and a colon,
+such as `Address: ` or `Key: `.
 `POST /app/printers/certificate` uses the existing bounded Bambu `fingerprint`
 reader, with no login or machine action. It returns only `cert_sha256` and `message`;
 the person must compare it independently and explicitly select it before saving.
@@ -197,18 +202,27 @@ comments remain unchanged. The untouched first-open simulated config can be
 replaced only with explicit removal and no unfinished jobs or queue entries.
 The app page selects this removal when it is possible. Finished demo jobs are moved
 to a `simulated-jobs-*` folder in the data folder, never deleted.
-Customized simulated configs and mixing real and simulated kinds are refused.
+Save with the `id` of a saved printer changes that printer: an empty `api_key`, `password`,
+`serial`, or `access_code` keeps the saved one, `kind` must stay the same, and `saved` is false
+when nothing differs. Check and certificate take the same `id`. Remove takes `id` and `revision`.
+Both answer 409 while that printer prints, has a job that is not finished, or is a queue entry's
+target, and while another changing request is in progress. They change only that printer's lines;
+a layout that cannot be changed safely is refused and left as it is. The id stays, so history stays.
+Removing the last real printer puts the simulated one back and moves finished jobs to a
+`printer-jobs-*` folder. Until the restart, new preparations and starts are refused with 409;
+Stop and Cancel remain available.
+Changed simulated printers and mixing real and simulated kinds are refused.
 While demo removal awaits restart, new preparations and starts are refused;
 Stop and Cancel remain available.
 
-Restart returns `message: "Starting again with your printer..."` and uses the
+Restart returns `message: "Starting again with your printers..."` and uses the
 existing orderly shutdown. The same process starts the service again with the
 same config, data folder, and port range. Existing actions are drained; they are
 never repeated. A changing request already in progress produces 409 and keeps
 Print running, with guidance to use the saved printer after the next start and
 retry the service restart. A failed start or job restore restores the previous
 config text and starts with it. The reconnected page identifies the printer not
-added and identifies a config, saved-job, local-port, or service startup failure. Rollback uses
+added, changed, or removed, and identifies a config, saved-job, local-port, or service startup failure. Rollback uses
 the same concurrent-edit check and refuses to overwrite external changes.
 The rollback checkpoint lasts until restart in the current process.
 

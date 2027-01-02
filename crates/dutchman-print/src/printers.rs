@@ -2809,10 +2809,12 @@ impl Backend for Printers {
                 .await
                 .get(id)
                 .map(|p| p.job.printer.clone());
-            let _guard = if let Some(printer) = printer {
-                self.machine(&printer).await?
-            } else {
-                None
+            // A printer that left the config has no lock, and its old jobs must still expire.
+            let _guard = match printer {
+                Some(printer) if self.machines.contains_key(&printer) => {
+                    self.machine(&printer).await?
+                }
+                _ => None,
             };
             if let Ok(mut target) = self.tracked(id).await {
                 if target.job.state == JobState::Ready && !target.attempted {
@@ -2991,6 +2993,16 @@ mod locking_tests {
             "Only a job that was never started can be copied. Prepare a new job."
         );
         assert_eq!(backend.jobs.lock().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_job_of_a_printer_that_left_the_config_can_still_be_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        // The fixture's job belongs to a printer that its config does not have. An error here
+        // would answer every later change with "not found" once the job expires.
+        let backend = fixture(dir.path().join("jobs.json")).await;
+        backend.forget("one").await.unwrap();
+        assert!(matches!(backend.job("one").await, Err(Error::NotFound)));
     }
 
     #[tokio::test]

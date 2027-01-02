@@ -5,6 +5,7 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 const source = fs.readFileSync(path.join(__dirname, "../farm_page/update.js"), "utf8");
+const words = fs.readFileSync(path.join(__dirname, "../farm_page/words.js"), "utf8");
 
 async function page(body, storage = new Map(), saved = true) {
   const nodes = new Map();
@@ -19,7 +20,7 @@ async function page(body, storage = new Map(), saved = true) {
     return nodes.get(id);
   };
   let reply = body;
-  vm.runInNewContext(source, {
+  vm.runInNewContext(`${words}\n${source}`, {
     document: { getElementById: node, addEventListener: (name, fn) => events.set(name, fn) },
     window: { addEventListener: (name, fn) => events.set(name, fn) },
     localStorage: {
@@ -111,8 +112,8 @@ test("About handles newest, not checked, disabled and failure quietly", async ()
     [{ ...news, latest: null }, "This is the newest version"],
     [{ ...news, latest: null, last_checked: null }, "Waiting to check for a new version."],
     [{ enabled: false }, "Update checks are switched off."],
-    [{ ...news, failed: true }, "Could not check for a new version"],
-    [new Error("synthetic disconnect"), "Could not check for a new version"],
+    [{ ...news, failed: true }, "Could not check for a new version. Print tries again by itself, and printing is not affected."],
+    [new Error("synthetic disconnect"), "Could not check for a new version. Print tries again by itself, and printing is not affected."],
   ]) {
     const view = await page(body);
     assert.equal(view.node("update-status").textContent, message);
