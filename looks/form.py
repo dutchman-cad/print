@@ -66,7 +66,7 @@ def put(name, value):
 
 
 browser.get("http://127.0.0.1:8730/"); time.sleep(3); shot("page-1-first")
-browser.execute_script("document.getElementById('printer-setup').scrollIntoView()"); shot("page-2-form-closed")
+press("Add a printer"); time.sleep(0.5); shot("page-2-form-closed")
 press("Enter it myself"); time.sleep(1); shot("page-3-form-prusalink")
 Select(browser.find_element(By.ID, "printer-kind")).select_by_value("octoprint")
 put("name", "Workshop"); put("address", "http://127.0.0.1:5055"); put("api_key", "wrong")
