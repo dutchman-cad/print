@@ -54,7 +54,9 @@ def press(text):
 def result(before):
     for _ in range(60):
         now = browser.find_element(By.ID, "printer-result").text
-        if now and now != before: return now
+        if now and now != before and not now.startswith(("Checking", "Starting")):
+            beside = [p.text for p in browser.find_elements(By.CSS_SELECTOR, ".problem") if p.is_displayed()]
+            return " | ".join([now, *beside])
         time.sleep(0.5)
     return f"(no change) {before}"
 
@@ -79,6 +81,17 @@ else:
     shot("page-7-not-back"); sys.exit("the new printer did not appear")
 time.sleep(3); browser.execute_script("scrollTo(0,0)"); shot("page-7-own-printer")
 print("page:", browser.find_element(By.TAG_NAME, "main").text[:1500])
+# The saved printer is changed and removed again; the simulated one comes back.
+press("Change"); time.sleep(1); shot("page-8-change"); press("Close")
+press("Remove"); time.sleep(0.5); shot("page-9-remove-asks"); press("Yes, remove")
+for _ in range(60):
+    time.sleep(1)
+    try:
+        if "Try it out (simulated)" in browser.find_element(By.TAG_NAME, "body").text: break
+    except Exception: pass
+else:
+    shot("page-10-not-back"); sys.exit("the simulated printer did not come back")
+time.sleep(3); shot("page-10-simulated-back")
 for entry in browser.get_log("browser"): print("console:", entry["level"], entry["message"][:300])
 browser.quit()
 print("commands sent to the stand-in printer:", sent)
