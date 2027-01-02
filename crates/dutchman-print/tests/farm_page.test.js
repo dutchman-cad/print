@@ -273,6 +273,10 @@ class Node {
     const place = before === null ? this.nodes.length : this.nodes.indexOf(before);
     this.nodes.splice(place, 0, node);
   }
+  after(node) {
+    if (this.parent) this.parent.insertBefore(node, this.parent.nodes[this.parent.nodes.indexOf(this) + 1] || null);
+    else this.behind = node;
+  }
   remove() {
     if (this.parent) this.parent.nodes = this.parent.nodes.filter((node) => node !== this);
     this.parent = null;
@@ -327,6 +331,10 @@ async function open(t, answers, marks = {}) {
     getElementById: (id) => (nodes[id] ||= new Node("div")),
     addEventListener(name, run) {
       this.on[name] = run;
+    },
+    events: [],
+    dispatchEvent(event) {
+      this.events.push(event.type);
     },
   };
   const settle = async () => {
@@ -419,7 +427,27 @@ test("the app's page keeps the id under Details and asks for no check of a simul
   assert.ok(app.requests.every((request) => request.method === "GET"));
 
   const real = await open(t, answers, { app: "yes" });
-  assert.match(real.nodes["printer-list"].children[0].shown, /Needs a bed check/);
+  const shown = real.nodes["printer-list"].children[0].shown;
+  assert.match(shown, /Needs a bed check.*You are asked for this when you start a print, in SolidCraft or/);
+  assert.doesNotMatch(plain.shown, /You are asked/);
+  // The place for Change and Remove is empty here: only printer.js can change something.
+  const own = real.nodes["printer-list"].children[0].all("div").find((node) => node.className === "own");
+  assert.equal(own.dataset.printer, "try-it-out");
+  assert.equal(own.children.length, 0);
+  assert.deepEqual([...new Set(real.document.events)], ["dutchman-print-cards"]);
+  assert.deepEqual(served.document.events, []);
+});
+test("how to stop a print is said only while there is one", async (t) => {
+  for (const [state, hidden] of [["idle", true], ["printing", false], ["paused", false], ["offline", true]]) {
+    const view = await open(t, { ...running(), "api/v1/printers": [printer({ state })] }, { app: "yes" });
+    assert.equal(view.nodes["stop-hint"].hidden, hidden, state);
+  }
+  assert.equal("stop-hint" in (await open(t, running())).nodes, false);
+});
+test("a simulated bed is never said to be confirmed by a person", () => {
+  const row = (kind) => page.historyRow({ printer: "p", outcome: "bed_clear", printer_kind: kind }, [], NOW, "en-GB");
+  assert.equal(say(row("simulated")[0].pieces), "Bed check skipped, because the bed is simulated");
+  assert.equal(say(row("prusalink")[0].pieces), "Bed confirmed clear");
 });
 test("the last picture stays when the service stops answering, and recovers", async (t) => {
   const answers = running();
@@ -435,6 +463,30 @@ test("the last picture stays when the service stops answering, and recovers", as
   await view.next();
   assert.equal(view.nodes.notice.shown, "");
   assert.equal(view.nodes["printer-list"].children[0], card);
+});
+
+test("a problem has a button that reads again at once, and only reads", async (t) => {
+  const answers = running();
+  const view = await open(t, answers);
+  const button = view.nodes.notice.behind;
+  assert.equal(button.textContent, "Try again");
+  assert.equal(button.hidden, true);
+  for (const path of Object.keys(answers)) answers[path] = "down";
+  await view.next();
+  assert.equal(button.hidden, false);
+  assert.equal(view.nodes["queue-notice"].behind.hidden, true);
+  Object.assign(answers, running());
+  const before = view.requests.length;
+  button.on.click();
+  await view.settle();
+  assert.ok(view.requests.length > before);
+  assert.ok(view.requests.every((request) => request.method === "GET"));
+  assert.equal(view.nodes.notice.shown, "");
+  assert.equal(button.hidden, true);
+  assert.equal(view.waits().length, 1);
+  // The app was perhaps closed, so its page says how to open it again.
+  const app = await open(t, { "api/v1/printers": "down", "api/v1/queue": "down" }, { app: "yes" });
+  assert.match(app.nodes.notice.shown, /open Dutchman Print again from this computer's apps/);
 });
 
 test("a hidden page stops reading and reads at once when it is back", async (t) => {
