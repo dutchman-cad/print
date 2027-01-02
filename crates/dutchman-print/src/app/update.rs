@@ -55,6 +55,13 @@ impl Updates {
 
 /// Aborting also drops any HTTP connection driver. Quit never joins an update request.
 pub(crate) struct Task(tokio::task::JoinHandle<()>);
+impl Task {
+    /// Ends the check and waits until it is gone. Its file writes have their own thread.
+    pub(crate) async fn stop(mut self) {
+        self.0.abort();
+        let _ = (&mut self.0).await;
+    }
+}
 impl Drop for Task {
     fn drop(&mut self) {
         self.0.abort();

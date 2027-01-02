@@ -95,13 +95,38 @@ ol.rows .main::before { content: counter(place) ". "; }
 }
 
 .app-mark { width: 2rem; height: 2rem; vertical-align: middle; }
-button { font: inherit; padding: 0.5rem 0.8rem; margin: 0.5rem 0.5rem 0.5rem 0; cursor: pointer; }
+button {
+  font: inherit;
+  padding: 0.5rem 0.8rem;
+  margin: 0.5rem 0.5rem 0.5rem 0;
+  cursor: pointer;
+  color: var(--text);
+  background: var(--card);
+  border: 1px solid var(--quiet);
+  border-radius: 0.4rem;
+}
+button.primary { color: var(--card); background: var(--link); border-color: var(--link); font-weight: 600; }
+button:disabled { cursor: default; opacity: 0.6; }
+.cards + .quiet { margin-top: 0.75rem; }
+.links { display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; }
+summary { padding: 0.35rem 0; cursor: pointer; color: var(--quiet); }
+summary:focus-visible, .check input:focus-visible { outline: 3px solid var(--link); outline-offset: 2px; }
+.check { display: inline-flex; gap: 0.5rem; align-items: center; }
+.check input { width: 1.15rem; height: 1.15rem; flex: none; margin: 0; accent-color: var(--link); }
 button:focus-visible { outline: 3px solid var(--link); outline-offset: 2px; }
 
 #printer-setup { max-width: 52rem; }
 #printer-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.65rem 1rem; margin-top: 0.8rem; }
-.printer-field label { display: block; font-weight: 600; }
+.printer-field label { font-weight: 600; }
+.printer-field label:not(.check) { display: block; margin-bottom: 0.35rem; }
 .printer-field input:not([type="checkbox"]), .printer-field select { width: 100%; padding: 0.45rem; color: var(--text); background: var(--card); border: 1px solid var(--line); border-radius: 0.2rem; }
 .printer-field input:focus-visible, .printer-field select:focus-visible { outline: 3px solid var(--link); outline-offset: 2px; }
-#printer-fields > p { grid-column: 1 / -1; }
+#printer-fields > button { justify-self: start; }
+#printer-fields > p, #printer-fields > .wide { grid-column: 1 / -1; }
 @media (max-width: 42rem) { #printer-fields { grid-template-columns: 1fr; } }
+.printer-field .problem, .own .problem { color: var(--bad); font-weight: 600; }
+.printer-field [aria-invalid="true"] { border-color: var(--bad) !important; outline: 1px solid var(--bad); }
+.own { margin-top: 0.35rem; }
+.own button { padding: 0.3rem 0.7rem; margin-bottom: 0; }
+.own button + p, .own button + div { margin-top: 0.75rem; }
+.again { margin-top: 0.5rem; }

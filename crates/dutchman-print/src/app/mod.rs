@@ -25,6 +25,9 @@ pub struct Session {
     /// Tells openers whose service this is. It is no secret and gives no access.
     pub(crate) id: String,
     pub(crate) updates: update::Updates,
+    checking: std::sync::Mutex<Option<update::Task>>,
+    /// Held while a demo print starts, so a double click starts one.
+    pub(crate) demo_print: tokio::sync::Mutex<()>,
 }
 impl Session {
     fn new(
@@ -40,6 +43,8 @@ impl Session {
                 printer_form: None,
                 id,
                 updates: Default::default(),
+                checking: Default::default(),
+                demo_print: Default::default(),
             }),
             receiver,
         )
@@ -50,6 +55,20 @@ impl Session {
     pub(crate) fn enter(self: &Arc<Self>) -> Active {
         self.active.fetch_add(1, Ordering::SeqCst);
         Active(self.clone())
+    }
+    fn swap_check(&self, task: Option<update::Task>) -> Option<update::Task> {
+        let mut checking = self
+            .checking
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::replace(&mut *checking, task)
+    }
+    /// Switches the update check. The old one can report nothing after this.
+    pub(crate) async fn check_updates(&self, data: PathBuf, enabled: bool) {
+        if let Some(old) = self.swap_check(None) {
+            old.stop().await;
+        }
+        self.swap_check(update::start(self.updates.clone(), data, enabled));
     }
 }
 /// Counts requests without taking a lock that could delay Stop or Cancel.
@@ -174,9 +193,8 @@ async fn launch_service(
 /// The service an opener may show: its own app's, or a `serve` (which has no version here).
 async fn own_service(data: &std::path::Path, first: u16) -> Option<(SocketAddr, Option<String>)> {
     let own = files::app_id(data);
-    for port in ports(first) {
-        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        match look(address).await {
+    for (address, found) in look_at_all(first).await {
+        match found {
             Some(Found::Serve) => return Some((address, None)),
             Some(Found::App { id, version }) if Some(&id) == own.as_ref() => {
                 return Some((address, Some(version)))
@@ -363,7 +381,7 @@ async fn start_with(
     let aside = if real {
         demo_jobs::set_aside(&data)?
     } else {
-        None
+        demo_jobs::set_real_aside(&data)?
     };
     if saved_form.is_some() {
         // Fail before publishing a new listener if the backend cannot restore the saved jobs.
@@ -399,14 +417,16 @@ async fn start_with(
     // Spawn before releasing the startup lock: a second opener sees a working health route.
     let server = tokio::spawn(async move {
         let _owner = service_lock;
-        let _updates = update::start(session.updates.clone(), data, check_for_updates);
-        crate::service::serve_until(listener, router, safety.as_ref(), async move {
+        session.check_updates(data, check_for_updates).await;
+        let served = crate::service::serve_until(listener, router, safety.as_ref(), async move {
             tokio::select! {
                 _ = quit.changed() => {},
                 _ = signal() => {},
             }
         })
-        .await
+        .await;
+        session.swap_check(None);
+        served
     });
     drop(startup);
     Ok(Opened {
@@ -494,6 +514,16 @@ async fn look(address: SocketAddr) -> Option<Found> {
     })
 }
 
+/// Looks at every port at the same time and answers in port order. Windows takes its time to
+/// refuse a closed port, so one after the other would cost seconds at every start.
+async fn look_at_all(first: u16) -> Vec<(SocketAddr, Option<Found>)> {
+    futures_util::future::join_all(ports(first).map(|port| async move {
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        (address, look(address).await)
+    }))
+    .await
+}
+
 /// How asking the app's own service to quit ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Quit {
@@ -510,9 +540,8 @@ pub async fn quit(data: Option<PathBuf>, first_port: u16) -> Result<Quit, String
     let Some(id) = files::app_id(&data) else {
         return Ok(Quit::Done);
     };
-    for port in ports(first_port) {
-        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        if matches!(look(address).await, Some(Found::App { id: found, .. }) if found == id) {
+    for (address, found) in look_at_all(first_port).await {
+        if matches!(found, Some(Found::App { id: found, .. }) if found == id) {
             return Ok(quit_at(address, Duration::from_secs(30)).await);
         }
     }

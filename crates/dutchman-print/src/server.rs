@@ -294,6 +294,7 @@ pub fn router_with_shutdown(
         .route("/healthz", get(health))
         .route("/", get(farm_page))
         .route("/farm", get(farm_page))
+        .route("/words.js", get(crate::farm_page::words))
         .route("/farm.js", get(crate::farm_page::script))
         .route("/farm.css", get(crate::farm_page::style))
         .route("/icon.png", get(crate::farm_page::icon))
@@ -341,7 +342,16 @@ pub fn router_with_shutdown(
         router
             .route("/app.js", get(crate::farm_page::app_script))
             .route("/update.js", get(crate::farm_page::update_script))
-            .route("/app/update", get(update_status))
+            .route(
+                "/app/update",
+                get(update_status)
+                    .post(crate::app::printer_form::update_checks)
+                    .layer(DefaultBodyLimit::max(4096)),
+            )
+            .route(
+                "/app/demo-print",
+                post(demo_print::demo_print).layer(DefaultBodyLimit::max(4096)),
+            )
             .route(
                 "/app/quit",
                 post(quit_app).layer(DefaultBodyLimit::max(4096)),
@@ -363,6 +373,10 @@ pub fn router_with_shutdown(
             .route(
                 "/app/printers/save",
                 post(crate::app::printer_form::save).layer(DefaultBodyLimit::max(4096)),
+            )
+            .route(
+                "/app/printers/remove",
+                post(crate::app::printer_form::remove).layer(DefaultBodyLimit::max(4096)),
             )
             .route(
                 "/app/printers/restart",
@@ -429,6 +443,53 @@ async fn quit_app(State(app): State<Shared>, headers: HeaderMap) -> Response {
     }
     let _ = session.quit.send(true);
     Json(serde_json::json!({"message": "Dutchman Print has quit. Prints already running go on. Open Dutchman Print again to return."})).into_response()
+}
+
+/// Why this printer's settings must stay as they are for now. It reads the printer's status and
+/// sends it nothing. A printer that does not answer can be changed: its address may be wrong.
+pub(crate) async fn printer_in_use(app: &Shared, id: &str) -> Option<&'static str> {
+    use crate::backend::{JobState, PrinterState};
+    static JOB: &str = "This printer has a job that is printing, waiting, or not settled. Finish or cancel that job, then try again.";
+    static UNREAD: &str = "Print cannot read its saved jobs, so it does not know whether this printer is in use. Nothing was changed.";
+    if initialize(app).await.is_err() {
+        return Some(UNREAD);
+    }
+    if !app.starting().is_empty()
+        || app
+            .queue
+            .lock()
+            .await
+            .iter()
+            .any(|entry| entry.target == id)
+    {
+        return Some(JOB);
+    }
+    let jobs: Vec<String> = app.saved.lock().await.keys().cloned().collect();
+    for job in jobs {
+        match app.raw.job_printer(&job).await {
+            Ok(printer) if printer == id => {}
+            Ok(_) | Err(Error::NotFound) => continue,
+            Err(_) => return Some(UNREAD),
+        }
+        match app.raw.job(&job).await {
+            Ok(job)
+                if matches!(
+                    job.state,
+                    JobState::Done | JobState::Ended | JobState::Cancelled | JobState::Failed
+                ) => {}
+            Err(Error::NotFound) => {}
+            _ => return Some(JOB),
+        }
+    }
+    // Also a print that was not started here: without the printer, Stop would not reach it.
+    let status = tokio::time::timeout(Duration::from_secs(8), app.raw.printer(id)).await;
+    if matches!(status, Ok(Ok(printer)) if matches!(printer.state, PrinterState::Printing | PrinterState::Paused))
+    {
+        return Some("This printer is printing. Wait until the print has ended, then try again.");
+    }
+    // The next start reads the jobs as they are now. If this fails, it restores the old config.
+    let _ = checkpoint(app).await;
+    None
 }
 
 /// Only consulted for an all-simulated setup. No physical printer is read.
@@ -577,6 +638,18 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
             .is_some_and(|form| form.removing_demo())
     {
         return (StatusCode::CONFLICT, "The simulated printer is being removed. Wait for Print to start again before preparing or starting another job.").into_response();
+    }
+    if matches!(*request.method(), Method::POST | Method::DELETE)
+        && !request.uri().path().starts_with("/app/")
+        && !stop_needs(&request)
+        && app
+            .config
+            .app
+            .as_ref()
+            .and_then(|session| session.printer_form.as_ref())
+            .is_some_and(|form| form.changing())
+    {
+        return (StatusCode::CONFLICT, "A printer's settings are being changed. Wait for Print to start again, then try again.").into_response();
     }
     // Quit reads no saved state and never expires or forgets a printer file.
     if (request.uri().path() == "/app/quit" || request.uri().path().starts_with("/app/printers"))
@@ -1450,10 +1523,15 @@ async fn start(
     headers: HeaderMap,
     request: Request,
 ) -> Result<Json<Job>, Problem> {
+    let _claim = claim(&app, &id).await?;
+    action(&app, &id, headers, request, "start").await
+}
+/// A direct start under way, until it is answered or its request goes away.
+async fn claim(app: &Shared, id: &str) -> Result<Starting, Problem> {
     let queue = app.queue.lock().await;
     if queue
         .iter()
-        .any(|e| e.job == id || e.prepared.as_deref() == Some(&id))
+        .any(|e| e.job == id || e.prepared.as_deref() == Some(id))
     {
         return Err((
             StatusCode::CONFLICT,
@@ -1461,11 +1539,8 @@ async fn start(
         ));
     }
     // Claimed before the queue is free again, so a job is never queued and started at once.
-    let _claim = Starting::new(&app, &id);
-    drop(queue);
-    action(&app, &id, headers, request, "start").await
+    Ok(Starting::new(app, id))
 }
-/// A direct start under way, until it is answered or its request goes away.
 struct Starting {
     app: Shared,
     id: String,
@@ -1625,6 +1700,8 @@ async fn history_summary(
     ))
 }
 
+#[path = "demo_print.rs"]
+mod demo_print;
 #[path = "job_folders.rs"]
 pub(crate) mod job_folders;
 #[path = "queue.rs"]

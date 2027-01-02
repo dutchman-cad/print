@@ -17,6 +17,7 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `GET /healthz` | No body | 200, `{"service":"dutchman-print","api":1}` for Dutchman Print; optional `last_save_failed_at` (Unix seconds) after a failed state save. A service started as an [app](#app-quit) adds `app`, the random id from its data folder, and `version` |
 | `GET /` | No body | 200, the read-only [farm page](print.md#farm-page) of Dutchman Print as `text/html`; not part of the job API. 404 when turned off |
 | `GET /farm` | No body | The same page as `/` |
+| `GET /words.js` | No body | 200, the farm page's German words |
 | `GET /farm.js` | No body | 200, the farm page's script |
 | `GET /farm.css` | No body | 200, the farm page's style sheet |
 | `GET /icon.png` | No body | 200, the compiled Print mark as `image/png`; same page policy |
@@ -24,6 +25,8 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `GET /app.js` | No body | 200, app quit controls; route exists only in app mode |
 | `GET /update.js` | No body | 200, app-only update notice script; 404 in `serve` |
 | `GET /app/update` | No body | 200, in-memory [app update status](#app-update-status); 404 in `serve` |
+| `POST /app/update` | `{"enabled": true}` or `{"enabled": false}`; app proof header; at most 4,096 bytes | 200, the new [app update status](#app-update-status), saved in the config; app mode only |
+| `POST /app/demo-print` | No body; app proof header | 200, the started job on the simulated printer, described in [App demo print](#app-demo-print); app mode only |
 | `POST /app/quit` | No body; `X-Dutchman-Print-App: quit` | 200, message described in [App quit](#app-quit); route exists only in app mode |
 | `GET /printer.js` | No body | 200, app printer setup script; app mode only |
 | `GET /app/printers` | No body | 200, local config metadata described in [App printer setup](#app-printer-setup); app mode only |
@@ -31,6 +34,7 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `POST /app/printers/check` | Printer form JSON; app proof header; at most 4,096 bytes | 200, one read-only status result; app mode only |
 | `POST /app/printers/certificate` | Bambu form JSON; app proof header; at most 4,096 bytes | 200, observed certificate SHA-256 and trust guidance; app mode only |
 | `POST /app/printers/save` | Printer form JSON with revision; app proof header; at most 4,096 bytes | 200, saved for restart; app mode only |
+| `POST /app/printers/remove` | `{"id": "...", "revision": "..."}`; app proof header; at most 4,096 bytes | 200, removed from the config with the next start; app mode only |
 | `POST /app/printers/restart` | Empty JSON object; app proof header | 200, orderly service restart requested; app mode only |
 | `GET /api/v1/history` | Optional `printer`, `outcome`, `since`, `limit`, and `format` (`json` or `csv`) query fields | 200, array of history records, newest first; `text/csv` with `format=csv` |
 | `GET /api/v1/history/summary` | Optional `printer` and `since` query fields | 200, per-printer and total job counts, rates, and print times |
@@ -85,7 +89,7 @@ return 405 with `Allow`; unknown paths return 404 after the same guards.
 A service started by `dutchman-print open` or the icon program serves a page titled
 Dutchman Print, with its version, license, private config setup guidance when simulated,
 and a Quit button. The normal farm script remains read-only; only the app script can
-quit the service. The page's strict content policy permits only its compiled local assets.
+quit the service or ask for a demo print. The page's strict content policy permits only its compiled local assets.
 The icon, notices, and app script use the same authentication and page setting as the farm.
 These routes read no job files, so damaged saved state cannot prevent opening the page or quitting.
 
@@ -111,10 +115,22 @@ The existing orderly shutdown drains accepted requests before releasing printer
 connections. Quit itself never sends, cancels, stops, retries, expires, or forgets a job.
 The browser replaces the farm with the quit message and opening instructions.
 
+## App demo print
+
+`POST /app/demo-print` runs one whole print on the simulated printer: it prepares a small
+built-in G-code file, records the bed check, and starts it, like any other job. It has the same
+guards as `/app/quit`, including `X-Dutchman-Print-App: quit`, and takes no input. It is refused
+with 409 unless the running service has exactly one printer and that printer is simulated, and
+also while that printer is not idle, is being removed, or a demo print is already starting.
+No request can make it use a real printer.
+
 ## App update status
 
 Only the app's service checks for releases. `GET /app/update` returns an in-memory JSON
-snapshot without doing network or disk work, even with unreadable saved jobs. It has the
+snapshot without doing network or disk work, even with unreadable saved jobs. `POST /app/update`
+changes `check_for_updates` in the config, keeps the rest of the file as it is, follows the choice
+at once, and returns the new status; it is refused with 409 while a saved printer waits for a restart
+or when the file cannot be changed safely. The route has the
 farm page's login, Host, and page-enabled guards. `GET /update.js` has the same guards and
 strict local asset policy. Neither route exists in `serve`; HEAD returns no body.
 
@@ -131,8 +147,8 @@ localStorage. There is no automatic download or installation.
 
 Print talks only to the printers and services you set up; the app also asks GitHub once a day
 whether there is a new version, and that request says nothing about you or your printers
-(GitHub sees your internet address, like any website). Set `check_for_updates = false` in
-`[app]` and quit and reopen Print to switch this off; it defaults to true. Checks start about
+(GitHub sees your internet address, like any website). The page's box, or
+`check_for_updates = false` in `[app]` and a new start, switches this off; it defaults to true. Checks start about
 a minute after app opening, have a ten-second limit and 256 KiB answer limit, and never delay
 Stop, Cancel, pages, or quit. They use only the fixed latest-release endpoint, system TLS
 trust, and User-Agent `dutchman-print`, with no redirects or credentials. The app's private
@@ -150,7 +166,10 @@ The separate app-only script uses labeled fields and password inputs for secrets
 
 `GET /app/printers` returns `path` (the full config file path), `revision` (an opaque
 snapshot identifier), `simulated`, `can_remove_simulated`, `pending_restart`
-(booleans), and `message`. It returns no saved printer fields or credentials.
+(booleans), `message`, and `printers`: each real printer's `id`, `name`, `kind`, `address`,
+`username`, `cert_sha256`, `profile`, `slug`, and `nozzle_diameter` (null when not set), and
+`saved`, the names of its saved secrets among `api_key`, `password`, `serial`, and `access_code`.
+It never returns those secrets, a proxy, or an address that contains a login.
 The revision detects concurrent edits; saving also compares the actual file text
 and canonical target immediately before the private whole-file replacement.
 
@@ -166,9 +185,9 @@ Find uses the existing four-second `find` search without identification probes;
 its result contains `printers` (each with `name`, `kind`, and `address`) and `notes`.
 Check uses the backend's one-shot status read with a 15-second limit; its reply
 contains `message` and `checked` (true only after a status read that is not offline).
-It never returns backend diagnostics, addresses, serials,
-keys, passwords, or codes. Failed login guidance names the credential fields;
-connection guidance names the address and, for Bambu, serial and certificate.
+The message may repeat the submitted address. It never returns backend diagnostics, serials,
+keys, passwords, or codes. A message about one field begins with the field's name and a colon,
+such as `Address: ` or `Key: `.
 `POST /app/printers/certificate` uses the existing bounded Bambu `fingerprint`
 reader, with no login or machine action. It returns only `cert_sha256` and `message`;
 the person must compare it independently and explicitly select it before saving.
@@ -183,18 +202,27 @@ comments remain unchanged. The untouched first-open simulated config can be
 replaced only with explicit removal and no unfinished jobs or queue entries.
 The app page selects this removal when it is possible. Finished demo jobs are moved
 to a `simulated-jobs-*` folder in the data folder, never deleted.
-Customized simulated configs and mixing real and simulated kinds are refused.
+Save with the `id` of a saved printer changes that printer: an empty `api_key`, `password`,
+`serial`, or `access_code` keeps the saved one, `kind` must stay the same, and `saved` is false
+when nothing differs. Check and certificate take the same `id`. Remove takes `id` and `revision`.
+Both answer 409 while that printer prints, has a job that is not finished, or is a queue entry's
+target, and while another changing request is in progress. They change only that printer's lines;
+a layout that cannot be changed safely is refused and left as it is. The id stays, so history stays.
+Removing the last real printer puts the simulated one back and moves finished jobs to a
+`printer-jobs-*` folder. Until the restart, new preparations and starts are refused with 409;
+Stop and Cancel remain available.
+Changed simulated printers and mixing real and simulated kinds are refused.
 While demo removal awaits restart, new preparations and starts are refused;
 Stop and Cancel remain available.
 
-Restart returns `message: "Starting again with your printer..."` and uses the
+Restart returns `message: "Starting again with your printers..."` and uses the
 existing orderly shutdown. The same process starts the service again with the
 same config, data folder, and port range. Existing actions are drained; they are
 never repeated. A changing request already in progress produces 409 and keeps
 Print running, with guidance to use the saved printer after the next start and
 retry the service restart. A failed start or job restore restores the previous
 config text and starts with it. The reconnected page identifies the printer not
-added and identifies a config, saved-job, local-port, or service startup failure. Rollback uses
+added, changed, or removed, and identifies a config, saved-job, local-port, or service startup failure. Rollback uses
 the same concurrent-edit check and refuses to overwrite external changes.
 The rollback checkpoint lasts until restart in the current process.
 

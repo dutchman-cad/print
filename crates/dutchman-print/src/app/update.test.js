@@ -5,8 +5,9 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 const source = fs.readFileSync(path.join(__dirname, "../farm_page/update.js"), "utf8");
+const words = fs.readFileSync(path.join(__dirname, "../farm_page/words.js"), "utf8");
 
-async function page(body, storage = new Map()) {
+async function page(body, storage = new Map(), saved = true) {
   const nodes = new Map();
   const events = new Map();
   const requests = [];
@@ -14,12 +15,12 @@ async function page(body, storage = new Map()) {
   const node = (id) => {
     if (!nodes.has(id)) nodes.set(id, {
       hidden: true, textContent: "", href: "",
-      addEventListener(_, callback) { this.click = callback; },
+      addEventListener(name, callback) { this[name] = callback; },
     });
     return nodes.get(id);
   };
   let reply = body;
-  vm.runInNewContext(source, {
+  vm.runInNewContext(`${words}\n${source}`, {
     document: { getElementById: node, addEventListener: (name, fn) => events.set(name, fn) },
     window: { addEventListener: (name, fn) => events.set(name, fn) },
     localStorage: {
@@ -33,6 +34,10 @@ async function page(body, storage = new Map()) {
     fetch: async (url, options) => {
       requests.push({ url, options });
       if (reply instanceof Error) throw reply;
+      if (options.method === "POST") {
+        const answer = saved ? { ...news, enabled: JSON.parse(options.body).enabled } : { error: "Not saved." };
+        return { ok: saved, json: async () => answer };
+      }
       return { ok: true, json: async () => reply };
     },
   });
@@ -51,6 +56,28 @@ test("checked version has only a constructed release link; browser asks only the
   assert.equal(view.requests.length, 1);
   assert.equal(view.requests[0].url, "/app/update");
   assert.equal(view.requests[0].options.mode, "same-origin");
+});
+
+test("the box saves the choice at once, and goes back when it was not saved", async () => {
+  const view = await page(news);
+  const box = view.node("update-enabled");
+  assert.equal(box.checked, true);
+  assert.equal(box.disabled, false);
+  box.checked = false;
+  await box.change();
+  const { url, options } = view.requests.at(-1);
+  assert.equal(url, "/app/update");
+  assert.equal(options.method, "POST");
+  assert.equal(options.headers["X-Dutchman-Print-App"], "quit");
+  assert.equal(options.body, '{"enabled":false}');
+  assert.equal(view.node("update-status").textContent, "Update checks are switched off.");
+  assert.equal(view.node("update-news").hidden, true);
+
+  const refused = await page(news, new Map(), false);
+  refused.node("update-enabled").checked = false;
+  await refused.node("update-enabled").change();
+  assert.equal(refused.node("update-enabled").checked, true);
+  assert.equal(refused.node("update-status").textContent, "Not saved.");
 });
 
 test("Not now hides just this version across visits; another version can appear", async () => {
@@ -85,8 +112,8 @@ test("About handles newest, not checked, disabled and failure quietly", async ()
     [{ ...news, latest: null }, "This is the newest version"],
     [{ ...news, latest: null, last_checked: null }, "Waiting to check for a new version."],
     [{ enabled: false }, "Update checks are switched off."],
-    [{ ...news, failed: true }, "Could not check for a new version"],
-    [new Error("synthetic disconnect"), "Could not check for a new version"],
+    [{ ...news, failed: true }, "Could not check for a new version. Print tries again by itself, and printing is not affected."],
+    [new Error("synthetic disconnect"), "Could not check for a new version. Print tries again by itself, and printing is not affected."],
   ]) {
     const view = await page(body);
     assert.equal(view.node("update-status").textContent, message);
