@@ -299,6 +299,41 @@ test('a saved printer is changed in the form, without its key and with its kind 
   await press(view.node('printer-fields'), 'Save printer');
   assert.equal('id' in posted(view, '/app/printers/save')[1], false);
 });
+test('changing a printer hides what is for a new one, and nothing of it gets into a new one', async () => {
+  const ADDING = ['printer-setup-note', 'printer-find', 'printer-manual', 'printer-found'];
+  const found = { printers: [{ kind: 'octoprint', name: 'Found', address: 'http://192.0.2.9' }] };
+  for (const [languages, words] of [
+    [['en'], { change: 'Change', heading: 'Add your own printer', save: 'Save printer', close: 'Close' }],
+    [['de-DE'], { change: 'Ändern', heading: 'Eigenen Drucker hinzufügen', save: 'Drucker speichern', close: 'Schließen' }],
+  ]) {
+    for (const leave of ['save', 'close', 'add']) {
+      const view = printerPage({ simulated: false, printers: [MINI] }, {
+        languages, places: ['mini'], answers: { find: found, save: { saved: false, message: 'Nothing was changed.' } },
+      });
+      await new Promise(setImmediate);
+      // A search result from before must not fill the form of the saved printer.
+      await view.node('printer-find').listeners.click();
+      assert.equal(view.node('printer-found').children.length, 1);
+      await press(view.own[0], words.change);
+      for (const id of ADDING) assert.equal(view.node(id).hidden, true, `${leave}: ${id} while changing`);
+      assert.equal(view.node('printer-found').children.length, 0);
+      if (leave === 'add') view.node('open-setup').listeners.click();
+      else await press(view.node('printer-fields'), words[leave]);
+      for (const id of ADDING) assert.equal(view.node(id).hidden, false, `${leave}: ${id} afterwards`);
+      assert.equal(view.node('add-printer').textContent, words.heading);
+      assert.equal(view.node('printer-fields').hidden, true);
+      assert.equal(view.node('printer-fields').children.length, 0);
+      await view.node('printer-manual').listeners.click();
+      for (const name of ['name', 'address', 'api_key', 'nozzle_diameter']) assert.equal(byName(view, name).value, '', name);
+      assert.equal(byName(view, 'kind').disabled, false);
+      byName(view, 'name').value = 'New';
+      await press(view.node('printer-fields'), words.save);
+      const sent = posted(view, '/app/printers/save').at(-1);
+      assert.equal('id' in sent, false);
+      assert.equal(sent.name, 'New');
+    }
+  }
+});
 test('removing asks first and names the printer, and a refusal is said on its card', async () => {
   const error = 'This printer is printing. Wait until the print has ended, then try again.';
   const view = printerPage({ simulated: false, printers: [MINI] }, { places: ['mini'], answers: { remove: { error } } });

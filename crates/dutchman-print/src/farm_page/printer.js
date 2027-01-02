@@ -132,10 +132,21 @@
     }
     return value;
   };
+  /**
+   * Goes to changing one saved printer, or with null back to adding. Nothing typed or found before
+   * stays, so a new printer never gets the values or the id of a saved one.
+   */
+  const change = (printer) => {
+    editing = printer;
+    fields.replaceChildren(); inputs.clear(); problems.clear(); fields.hidden = true;
+    byId("printer-found").replaceChildren();
+    // Searching and entering are for a new printer.
+    for (const id of ["printer-setup-note", "printer-find", "printer-manual", "printer-found"]) byId(id).hidden = printer !== null;
+    heading.textContent = printer ? say("Change {0}", printer.name) : say("Add your own printer");
+  };
   const show = (kind = "prusalink", preset = {}) => {
     fields.replaceChildren(); inputs.clear(); problems.clear(); fields.hidden = false;
     result.textContent = "";
-    heading.textContent = editing ? say("Change {0}", editing.name) : say("Add your own printer");
     const choice = field("kind", say("Kind of printer"), editing
       ? say("The kind stays. For another kind, remove this printer and add it again.")
       : say("Choose the software or printer model you use."), "text",
@@ -199,8 +210,7 @@
     button(say("Save printer"), async () => {
       const reply = await call("/app/printers/save", values());
       result.textContent = service(reply.message);
-      for (const input of inputs.values()) if (input.type === "password") input.value = "";
-      fields.hidden = true;
+      change(null);
       if (reply.saved === false) return;
       restart.hidden = false;
       await startAgain();
@@ -211,7 +221,7 @@
       tell(reply.message);
       note.textContent = say(reply.checked ? "Connection checked once. A fresh status and the usual confirmations are still required for any machine action." : "No successful connection check for these settings. You can still save.");
     }, actions);
-    button(say("Close"), async () => { fields.hidden = true; result.textContent = ""; }, actions);
+    button(say("Close"), async () => { change(null); result.textContent = ""; }, actions);
     inputs.get("name").focus();
   };
   const reconnect = async () => {
@@ -260,7 +270,7 @@
       await load();
       const printer = metadata.printers.find((candidate) => candidate.id === id);
       if (!printer) throw new Error("This printer is no longer in the config. Reload this page, then look at your printers.");
-      editing = printer; open(); show(printer.kind, printer);
+      change(printer); open(); show(printer.kind, printer);
       heading.scrollIntoView({ block: "start" });
     }, place);
     const question = document.createElement("div");
@@ -273,7 +283,7 @@
     }, place);
     const yes = act(say("Yes, remove"), say("Yes, remove {0}", name), async () => {
       const reply = await call("/app/printers/remove", { id, revision: metadata.revision });
-      question.hidden = true; fields.hidden = true; open();
+      question.hidden = true; change(null); open();
       result.textContent = service(reply.message); restart.hidden = false;
       heading.scrollIntoView({ block: "start" });
       await startAgain();
@@ -285,12 +295,12 @@
 
   restart.addEventListener("click", () => startAgain().catch((error) => { tell(error.message); }));
   byId("printer-manual").addEventListener("click", async () => {
-    try { await load(); editing = null; show(); } catch (error) { tell(error.message); }
+    try { await load(); change(null); show(); } catch (error) { tell(error.message); }
   });
   byId("printer-find").addEventListener("click", async () => {
     const find = byId("printer-find"); find.disabled = true;
     try {
-      await load(); editing = null; fields.hidden = true;
+      await load(); change(null);
       result.textContent = say("Looking for printers on your network...");
       const reply = await call("/app/printers/find");
       byId("printer-found").replaceChildren();
@@ -310,7 +320,7 @@
   byId("open-setup").addEventListener("click", () => {
     open();
     // A form that changes a saved printer is not the place for a new one.
-    if (editing) { editing = null; fields.hidden = true; result.textContent = ""; heading.textContent = say("Add your own printer"); }
+    if (editing) { change(null); result.textContent = ""; }
     heading.focus();
   });
   // Reading local metadata does not discover or contact a printer. A saved printer's news
