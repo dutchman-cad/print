@@ -868,7 +868,10 @@ Bambu also needs an independently checked certificate SHA-256 fingerprint.
 independent trusted source before choosing **Use this certificate after checking it**.
 
 **Check the connection** reads status once through the selected backend, with a
-15-second limit. It does not authorize any machine action or confirm the bed is
+15-second limit. It names the address when nothing answered there, when the connection was
+refused, or when something else than this kind of printer answers, and it names the key or
+password when the printer refused the login. A problem with one field is shown beside that
+field. It does not authorize any machine action or confirm the bed is
 clear. Saving is possible without a successful check. The form sets up printers
 for files that are already sliced; existing slicers and other printers are kept.
 The full config path is under **Details** below the form. Save uses `init --add`'s private,
@@ -880,18 +883,18 @@ real printer in place of the untouched first-open demo, leave **Remove the
 simulated printer** selected. This is off while there are unfinished jobs or queue
 entries, or saved state cannot be read. The demo's finished jobs and history are
 moved to a `simulated-jobs-*` folder in the data folder; nothing is deleted. History
-that also has a real printer's prints stays where it is. A customized simulated
-config is preserved and requires a separate config for real printers. Existing real-printer configs accept
+that also has a real printer's prints stays where it is. Other settings in the config stay. A
+config with a changed simulated printer is preserved and requires a separate config for real printers. Existing real-printer configs accept
 another real printer without replacing any other printer or comments.
 
-After saving, the page says **Starting again with your printer...**, and reconnects
+After saving, the page says **Starting again with your printers...**, and reconnects
 automatically. Print drains accepted requests and starts the same service again
 with the saved config. Running prints go on; this step never starts, cancels,
 stops, pauses, or heats a printer. If an action is still going out, Print stays
 running and the saved printer is used after the next start. Read that action's
 result, then use **Restart Print** to retry only the service restart. If the new
 service cannot start or restore its jobs, Print restores the previous config text
-and starts with it; the page identifies the printer that was not added and why.
+and starts with it; the page identifies the printer that was not added, changed, or removed, and why.
 Rollback refuses to overwrite a config changed by another program. The rollback
 checkpoint is held in memory until restart, not across a forced process exit.
 `serve` does not provide these setup routes.
@@ -938,6 +941,18 @@ Print never downloads or installs an update itself. **Not now** hides that versi
 browser, using localStorage when available. About shows the last check time and quietly says
 if it could not check. A check cannot hold up Stop, Cancel, the page, or quitting.
 
+Every printer you added has **Change** and **Remove** on its card. Change opens the form with
+the saved values. A saved key, password, serial number, or access code is never sent to the page;
+leave its field empty to keep it. The id and the kind stay, and with the id the printer's history.
+Remove asks first, takes the printer out of the config, and keeps its history. Neither sends
+anything to the printer. Both are refused while the printer prints or has a job that is waiting or
+not settled, and while an action is going out; the card then says why. They keep the rest of the
+file, restart Print, and go back to the old config in the same way as adding a printer. From the
+save until that restart, new jobs and starts are refused, while Stop and Cancel go on. After the
+last printer is removed, the simulated one is back, and the finished jobs of removed printers are in
+a `printer-jobs-*` folder in the data folder. If the config file is laid out in a way that Print
+cannot change safely, it changes nothing and says so; then edit the file by hand.
+
 To switch off update checks, clear **Check once a day for a new version** under About. It takes
 effect at once and is saved in your config, with everything else in the file unchanged. For a
 layout Print cannot change safely, the page says that the setting was not saved. By hand, add
@@ -981,6 +996,7 @@ data folder, so opening or quitting yours leaves the other person's alone.
 | `A demo print is already starting.` | Wait for it to appear on the printer's card. |
 | `The simulated printer is not idle. Wait until its print is done.` | Wait, then try again. |
 | `The simulated printer is being removed. Wait for Print to start again.` | Wait until the page shows your own printer. |
+| `A printer's settings are being changed. Wait for Print to start again, then try again.` | Nothing was prepared or started. Wait until the page shows your printers, then repeat the action. |
 | `Use the update setting on this app's page.` | Use the box under About. |
 | `The update setting could not be read. Reload the page and try again.` | Reload the page. |
 | `A printer is saved for the next start. Use Restart Print, then change the update setting.` | Restart Print first. |
@@ -1538,6 +1554,7 @@ the pending Start from being sent.
 | `app.id` | Once, the first time the app opens with this data folder | None |
 | `app-update.json` | App-only update attempt, at most once every 24 hours; saved before the request and after its result | No writes between checks; none when checks are off |
 | `simulated-jobs-*/*` | The app starts with real printers while the saved jobs are the demo's: they are moved here, once | None |
+| `printer-jobs-*/*` | The app starts with the simulated printer after the last real one was removed: the finished jobs are moved here, once | None |
 | `app.log` | The app's own messages, within a size limit | Only when there is something to say |
 | `open-error-*.html` | The app could not open | None |
 | `history.lock`, `serve.lock`, `open.lock` | Open/create for exclusive access | No periodic content writes |
@@ -1957,7 +1974,8 @@ replace a newer cancellation or restore a forgotten job.
 
 While `dutchman-print serve` runs, open its address in a browser to see the whole farm, for example
 `http://127.0.0.1:8730/`. `/farm` shows the same page. It works on a phone, a tablet, and a wide
-screen, in light and dark.
+screen, in light and dark. It is in German when that is the first language of your browser, and in
+English otherwise. A message that has no German words yet is shown in English.
 
 - **Printers:** name, model, id, state in words, progress, time left, expected finish in local
   time, file name, preview picture, temperatures, and whether the bed needs a check. Printers that
@@ -1968,12 +1986,13 @@ screen, in light and dark.
 
 **The page only shows; it cannot start, stop, pause, or clear anything.** To stop a print, use Stop on
 the printer, in SolidCraft, or run `dutchman-print stop PRINTER`. When you open Print as an app, the
-page also has a form to add printers and a demo print for the simulated printer, and the id is
-under **Details** on each card; see [Open the app](#open-the-app).
+page also has a form to add printers, **Change** and **Remove** on the card of each printer, and a
+demo print for the simulated printer. The id is under **Details** on each card; see [Open the app](#open-the-app).
 
 It reads every 5 seconds while a printer prints and every 30 seconds otherwise, and not at all
 while its tab is hidden. Each open page makes the service read its printers that often. When the
-service does not answer, the last picture stays and the page says how old it is.
+service does not answer, the last picture stays and the page says how old it is. **Try again**
+beside that message reads again at once.
 
 To open it from another device, let the service listen on your network and set a password:
 

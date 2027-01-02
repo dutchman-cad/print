@@ -124,3 +124,9 @@ button:focus-visible { outline: 3px solid var(--link); outline-offset: 2px; }
 #printer-fields > button { justify-self: start; }
 #printer-fields > p, #printer-fields > .wide { grid-column: 1 / -1; }
 @media (max-width: 42rem) { #printer-fields { grid-template-columns: 1fr; } }
+.printer-field .problem, .own .problem { color: var(--bad); font-weight: 600; }
+.printer-field [aria-invalid="true"] { border-color: var(--bad) !important; outline: 1px solid var(--bad); }
+.own { margin-top: 0.35rem; }
+.own button { padding: 0.3rem 0.7rem; margin-bottom: 0; }
+.own button + p, .own button + div { margin-top: 0.75rem; }
+.again { margin-top: 0.5rem; }

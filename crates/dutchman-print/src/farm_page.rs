@@ -8,6 +8,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
 const HTML: &str = include_str!("farm_page/farm.html");
+const WORDS: &str = include_str!("farm_page/words.js");
 const SCRIPT: &str = include_str!("farm_page/farm.js");
 const STYLE: &str = include_str!("farm_page/farm.css");
 
@@ -21,8 +22,8 @@ fn file(kind: &'static str, text: &'static str) -> Response {
     response
 }
 const HOW_TO_PRINT: &str = r#"  <p>Send a sliced file here from SolidCraft or your slicer, start it once the bed is clear, and watch it print.</p>
-  <p class="links"><a href="https://github.com/dutchman-cad/print/blob/main/docs/farm.md#using-it-from-solidcraft" rel="noreferrer">Print from SolidCraft</a>
-    <a href="https://github.com/dutchman-cad/print/blob/main/docs/print.md#upload-from-a-slicer" rel="noreferrer">Print from your slicer's Upload button</a></p>"#;
+  <p class="links"><a href="https://github.com/dutchman-cad/print/blob/main/docs/farm.md#using-it-from-solidcraft" target="_blank" rel="noreferrer">Print from SolidCraft (instructions on the web)</a>
+    <a href="https://github.com/dutchman-cad/print/blob/main/docs/print.md#upload-from-a-slicer" target="_blank" rel="noreferrer">Print from your slicer's Upload button (instructions on the web)</a></p>"#;
 
 /// Replaces everything from `from` up to `to`, which stays.
 fn replace_part(text: &str, from: &str, to: &str, new: &str) -> String {
@@ -53,7 +54,7 @@ pub(crate) async fn page_for(session: Option<&crate::app::Session>) -> Response 
 <ul id="printer-found"></ul><div id="printer-fields" hidden></div>
 <p id="printer-result" role="status" aria-live="polite"></p>
 <button id="printer-restart" type="button" hidden>Restart Print</button>
-<details><summary>Details</summary><p>Saving adds one printer to <code>{}</code>. Other printers and comments in it stay in place. Print then starts again by itself; prints already running go on.</p></details></section>"#, crate::app::files::escape(&form.path.display().to_string()))
+<details><summary>Details</summary><p>Your printers are saved in <code>{}</code>. Other printers and comments in it stay in place. Print then starts again by itself; prints already running go on.</p></details></section>"#, crate::app::files::escape(&form.path.display().to_string()))
     });
     if session.printer_form.is_some() {
         html = html.replace(
@@ -82,7 +83,7 @@ pub(crate) async fn page_for(session: Option<&crate::app::Session>) -> Response 
     } else {
         html = html.replace(
             "    <ul id=\"printer-list\"",
-            "    <p>To stop a print, use Stop on the printer, in SolidCraft, or run <code>dutchman-print stop</code> with the printer's id (under Details).</p>\n    <ul id=\"printer-list\"",
+            "    <p id=\"stop-hint\" hidden>To stop a print, use Stop on the printer, in SolidCraft, or run <code>dutchman-print stop</code> with the printer's id (under Details).</p>\n    <ul id=\"printer-list\"",
         );
     }
     let only = if simulated {
@@ -96,10 +97,10 @@ pub(crate) async fn page_for(session: Option<&crate::app::Session>) -> Response 
         1,
     );
     html = html.replace("<main>", &format!("<main>{setup}"));
-    html = html.replace("<main>", "<main><p id=\"update-news\" class=\"quiet\" role=\"status\" hidden><span id=\"update-title\"></span> <a id=\"update-link\" rel=\"noreferrer\">See what's new and download</a> <button id=\"update-dismiss\" type=\"button\">Not now</button></p>");
+    html = html.replace("<main>", "<main><p id=\"update-news\" class=\"quiet\" role=\"status\" hidden><span id=\"update-title\"></span> <a id=\"update-link\" target=\"_blank\" rel=\"noreferrer\">See what's new and download</a> <button id=\"update-dismiss\" type=\"button\">Not now</button></p>");
     let about = format!(
         r#"<section aria-labelledby="about"><h2 id="about">About Dutchman Print</h2>
-<p>Version {}. Apache License 2.0. <a href="notices">License notices</a>.
+<p>Version {}. Apache License 2.0. <a href="notices" target="_blank">License notices</a>.
 Third-party notices are beside the program.</p>
 <p>Print talks only to the printers and services you set up; the app also asks GitHub once a day whether there is a new version, and that request says nothing about you or your printers (GitHub sees your internet address, like any website). Local printer discovery runs only when you ask. Print sends nothing to Dutchman.</p>
 <p><label class="check"><input id="update-enabled" type="checkbox" disabled> Check once a day for a new version</label></p>
@@ -147,6 +148,9 @@ pub(crate) async fn update_script() -> Response {
         include_str!("farm_page/update.js"),
     )
 }
+pub(crate) async fn words() -> Response {
+    file("text/javascript; charset=utf-8", WORDS)
+}
 pub(crate) async fn script() -> Response {
     file("text/javascript; charset=utf-8", SCRIPT)
 }
@@ -174,6 +178,7 @@ pub(crate) fn owns(path: &str) -> bool {
     matches!(
         path,
         "/" | "/farm"
+            | "/words.js"
             | "/farm.js"
             | "/farm.css"
             | "/icon.png"
@@ -203,6 +208,7 @@ mod tests {
         for path in [
             "/",
             "/farm",
+            "/words.js",
             "/farm.js",
             "/farm.css",
             "/icon.png",

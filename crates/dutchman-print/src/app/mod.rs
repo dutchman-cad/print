@@ -381,7 +381,7 @@ async fn start_with(
     let aside = if real {
         demo_jobs::set_aside(&data)?
     } else {
-        None
+        demo_jobs::set_real_aside(&data)?
     };
     if saved_form.is_some() {
         // Fail before publishing a new listener if the backend cannot restore the saved jobs.
